@@ -1,0 +1,403 @@
+"use strict";
+
+const $ = selector => document.querySelector(selector);
+const tabs = document.querySelectorAll(".tabs button");
+const statuses = {
+  pending: "Pending", assigned: "Assigned", in_progress: "In progress",
+  completed: "Completed", approved: "Approved", rejected: "Rejected",
+  expired: "Expired", cancelled: "Cancelled"
+};
+const open = new Set(["pending", "assigned", "in_progress"]);
+const eventLabels = {
+  create: "created the request", claim: "claimed the request",
+  start: "started work", complete: "submitted a result", approve: "approved the request",
+  reject: "rejected the request", cancel: "cancelled the request", expire: "marked the request expired"
+};
+const actions = {
+  claim: "Claim task", start: "Start task", complete: "Complete task",
+  approve: "Approve", reject: "Reject"
+};
+let token, user, selectedID, submitting, noticeTimer;
+let tasks = [];
+let scope = "open";
+let request = 0;
+
+function notify(message) {
+  clearTimeout(noticeTimer);
+  $("#notice").textContent = message;
+  $("#notice").hidden = false;
+  noticeTimer = setTimeout(() => { $("#notice").hidden = true; }, 4000);
+}
+
+async function api(path, payload) {
+  const headers = { Authorization: "Bearer " + token };
+  const options = { headers, signal: AbortSignal.timeout(15000) };
+  if (payload) {
+    headers["Content-Type"] = "application/json";
+    options.method = "POST";
+    options.body = JSON.stringify(payload);
+  }
+  const res = await fetch("/v1/" + path, options);
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data) {
+    const err = new Error(data?.error || "Could not load the queue. Please try again.");
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+function signOut(message = "") {
+  request++;
+  token = user = selectedID = null;
+  tasks = [];
+  sessionStorage.removeItem("hel.token");
+  $("#workspace").hidden = $("#session").hidden = $("#loading").hidden = true;
+  $("#profile").hidePopover();
+  $("#filters").hidePopover();
+  $("dialog").close();
+  $("#response").reset();
+  $("#notice").hidden = true;
+  $("#login").hidden = false;
+  $("#login .error").textContent = message;
+  $("#token").focus();
+}
+
+async function signIn(key, demo = false) {
+  $("#login button").disabled = true;
+  token = key;
+  try {
+    const actor = await api("me");
+    if (actor.role !== "human") throw new Error("Use a human access token for the work queue.");
+    if (!demo) sessionStorage.setItem("hel.token", token);
+    user = actor;
+    $("#login").reset();
+    $("#login").hidden = $("#loading").hidden = true;
+    $("#workspace").hidden = $("#session").hidden = false;
+    $("#identity").textContent = actor.id;
+    $("#mode").textContent = demo ? "Demo workspace" : "Human operator";
+    $(".product").textContent = demo ? "Human Execution Layer · Demo" : "Human Execution Layer";
+    $(".name").textContent = actor.id;
+    const names = actor.id.split(/[.\s_-]+/).filter(Boolean);
+    $(".avatar").textContent = names.slice(0, 2).map(name => name[0]).join("").toUpperCase();
+    $("#workspace").classList.remove("viewing");
+    changeScope("open");
+    resetFilters();
+    await refresh(true);
+  } catch (err) {
+    signOut(err.message);
+  } finally {
+    $("#login button").disabled = false;
+  }
+}
+
+async function connect() {
+  const key = sessionStorage.getItem("hel.token");
+  if (key) return signIn(key);
+  try {
+    const res = await fetch("/demo.json", { cache: "no-store" });
+    if (res.ok) {
+      const demo = await res.json();
+      if (demo.token) return signIn(demo.token, true);
+    }
+    signOut();
+  } catch {
+    signOut("Connection failed. Check that HEL is running.");
+  }
+}
+
+async function refresh(manual = false) {
+  if (!user || submitting || $("dialog").open) return;
+  const current = ++request;
+  $("#reload").disabled = true;
+  try {
+    const data = await api("tasks");
+    // Ignore a response if a more recent action or session superseded it.
+    if (current !== request || $("dialog").open) return;
+    tasks = data.tasks || [];
+    $("#connection").textContent = "Live";
+    $("#connection").className = "live";
+    render();
+  } catch (err) {
+    if (current !== request) return;
+    if (err.status === 401) return signOut("Session expired. Sign in again.");
+    $("#connection").textContent = "Offline";
+    $("#connection").className = "";
+    if (manual) notify(err.message);
+  } finally {
+    $("#reload").disabled = false;
+  }
+}
+
+function relative(date) {
+  const seconds = Math.floor(Math.abs(Date.now() - new Date(date)) / 1000);
+  if (seconds < 60) return "<1m";
+  if (seconds < 3600) return Math.floor(seconds / 60) + "m";
+  if (seconds < 86400) return Math.floor(seconds / 3600) + "h";
+  return Math.floor(seconds / 86400) + "d";
+}
+
+function timestamp(el, value) {
+  const date = new Date(value);
+  el.dateTime = value;
+  el.title = date.toLocaleString();
+  el.textContent = relative(date) + " ago";
+}
+
+function fullTime(value) {
+  return new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+function inScope(task, name) {
+  if (name === "closed") return !open.has(task.status);
+  return open.has(task.status) && (name === "open" || task.assignee === user.id);
+}
+
+function changeScope(name) {
+  scope = name;
+  for (const tab of tabs) tab.setAttribute("aria-pressed", tab.dataset.scope === scope);
+  $("#status").length = 1;
+  for (const [value, label] of Object.entries(statuses)) {
+    if (scope === "mine" && value === "pending") continue;
+    if (open.has(value) === (scope !== "closed")) $("#status").add(new Option(label, value));
+  }
+  $("#list").scrollTop = 0;
+}
+
+function resetFilters() {
+  $("#query").value = $("#kind").value = $("#status").value = "";
+  render();
+}
+
+function setStatus(el, value) {
+  el.dataset.status = value;
+  el.textContent = statuses[value];
+}
+
+function taskRow(task) {
+  const row = $("#row").content.firstElementChild.cloneNode(true);
+  row.dataset.id = task.id;
+  row.dataset.kind = task.kind;
+  row.setAttribute("aria-current", task.id === selectedID);
+  row.querySelector("use").setAttribute("href", "#" + task.kind);
+  row.querySelector(".tile").title = task.kind === "approval" ? "Approval" : "Task";
+  row.querySelector("strong").textContent = task.title;
+  row.querySelector(".agent").textContent = task.created_by;
+  setStatus(row.querySelector(".status"), task.status);
+  timestamp(row.querySelector("time"), task.created_at);
+  return row;
+}
+
+function render() {
+  const query = $("#query").value.trim().toLowerCase();
+  const kind = $("#kind").value;
+  const status = $("#status").value;
+  const count = Number(!!kind) + Number(!!status);
+  $("#count").hidden = !count;
+  $("#count").textContent = count;
+  const matches = tasks.filter(task => {
+    if (kind && kind !== task.kind) return false;
+    return !query || [task.title, task.id, task.created_by, task.assignee, task.description]
+      .some(value => value?.toLowerCase().includes(query));
+  });
+  for (const tab of tabs) {
+    tab.querySelector("span").textContent = matches.filter(t => inScope(t, tab.dataset.scope)).length;
+  }
+  const visible = matches.filter(t => inScope(t, scope) && (!status || t.status === status));
+  const selection = visible.find(item => item.id === selectedID) || visible[0];
+  const changed = selectedID !== selection?.id;
+  selectedID = selection?.id;
+
+  const list = $("#list");
+  const focused = document.activeElement.closest(".row")?.dataset.id;
+  list.replaceChildren(...visible.map(taskRow));
+  if (focused) {
+    const previous = Array.from(list.children).find(row => row.dataset.id === focused);
+    previous?.focus({ preventScroll: true });
+  }
+  if (changed) {
+    $(".scroll").scrollTop = 0;
+    list.scrollTop = 0;
+    $("#workspace").classList.remove("viewing");
+  }
+  $("#detail").hidden = !selection;
+  $("#placeholder").hidden = $("#empty").hidden = !!selection;
+  if (selection) {
+    showTask(selection);
+  } else {
+    const filtered = query || count;
+    $("#empty p").textContent = filtered ? "No matching tasks" : "No tasks in this view";
+    $("#reset").hidden = !filtered;
+  }
+}
+
+function activity(event) {
+  const item = $("#event").content.firstElementChild.cloneNode(true);
+  const icon = { create: "bot", claim: "claim", start: "clock", expire: "clock", reject: "close", cancel: "close" }[event.action] || "check";
+  item.querySelector("use").setAttribute("href", "#" + icon);
+  item.querySelector("strong").textContent = event.actor;
+  item.querySelector("div span").textContent = eventLabels[event.action] || event.action;
+  timestamp(item.querySelector("time"), event.at);
+  return item;
+}
+
+function showTask(task) {
+  $(".kind").dataset.kind = task.kind;
+  $(".kind use").setAttribute("href", "#" + task.kind);
+  $(".kind span").textContent = task.kind === "approval" ? "Approval" : "Task";
+  $("#copy-id code").textContent = "#" + task.id.slice(0, 8);
+  $("#copy-id").title = "Copy " + task.id;
+  setStatus($(".summary .status"), task.status);
+  $("#title").textContent = task.title;
+  $("#description").textContent = task.description;
+  $("#creator").textContent = task.created_by;
+  $("#assignee").textContent = task.assignee || "Unassigned";
+  $("#created").textContent = fullTime(task.created_at);
+  const expires = task.expires_at;
+  const soon = expires && open.has(task.status) && new Date(expires) - Date.now() <= 86400000;
+  $("#expires").classList.toggle("soon", !!soon);
+  $("#expires").textContent = expires ? fullTime(expires) : "No deadline";
+  $("#outcome").hidden = !(task.reason || task.result);
+  $("#outcome h3").textContent = task.reason ? "Rejection reason" : "Result";
+  $("#outcome pre").textContent = task.reason || JSON.stringify(task.result, null, 2) || "";
+  $("#events").replaceChildren(...task.events.slice().reverse().map(activity));
+
+  const mine = task.assignee === user.id;
+  $("footer").hidden = !open.has(task.status) || (!mine && task.status !== "pending");
+  $("#reject").hidden = !mine;
+  let action = "claim";
+  if (mine) {
+    action = task.status === "assigned" ? "start" : "complete";
+    if (task.kind === "approval") action = "approve";
+  }
+  $("#advance").dataset.action = action;
+  $("#advance span").textContent = actions[action];
+  $("#advance use").setAttribute("href", action === "claim" ? "#claim" : "#check");
+}
+
+function respond(action) {
+  $("#response").reset();
+  $("#response").dataset.action = action;
+  $("#response .error").textContent = "";
+  $("#decision").textContent = actions[action] + (action === "complete" ? "" : " request?");
+  $("#subject").textContent = $("#title").textContent;
+  $("#answer").hidden = action !== "complete";
+  $("#input").hidden = $("#reply").disabled = action === "approve";
+  $("#input label").textContent = action === "reject" ? "Reason for rejection" : "Result";
+  $("#submit").textContent = actions[action];
+  $("#submit").classList.toggle("danger", action === "reject");
+  $("dialog").showModal();
+  if (action !== "approve") $("#reply").focus();
+}
+
+function payloadFor(action) {
+  if (action === "approve") return {};
+  const value = $("#reply").value.trim();
+  if (!value) throw new Error("Please enter a response.");
+  if (action === "reject") return { reason: value };
+  if ($("#format").value === "text") return { result: { text: value } };
+  let result;
+  try {
+    result = JSON.parse(value);
+  } catch {
+    throw new Error("Check the JSON syntax and try again.");
+  }
+  if (!result || typeof result !== "object" || Array.isArray(result) || !Object.keys(result).length) {
+    throw new Error("Enter a JSON object with at least one field.");
+  }
+  return { result };
+}
+
+async function act(action, payload = {}) {
+  if (submitting) return;
+  submitting = true;
+  const current = ++request;
+  const id = selectedID;
+  const buttons = document.querySelectorAll("footer button, dialog button");
+  buttons.forEach(button => { button.disabled = true; });
+  try {
+    const updated = await api("tasks/" + encodeURIComponent(id) + "/" + action, payload);
+    if (current !== request) return;
+    tasks = tasks.map(task => task.id === id ? updated : task);
+    $("dialog").close();
+    if (selectedID === id) {
+      if (!open.has(updated.status)) changeScope("closed");
+      $("#status").value = "";
+    }
+    render();
+    notify(statuses[updated.status] + " · " + updated.title);
+  } catch (err) {
+    if (current !== request) return;
+    if (err.status === 401) return signOut("Session expired. Sign in again.");
+    if (err.status === 409 || err.status === 403) $("dialog").close();
+    if ($("dialog").open) $("#response .error").textContent = err.message;
+    else notify(err.message);
+  } finally {
+    buttons.forEach(button => { button.disabled = false; });
+    submitting = false;
+    if (current === request) refresh();
+  }
+}
+
+$("#login").onsubmit = e => {
+  e.preventDefault();
+  signIn($("#token").value.trim());
+};
+$("#reload").onclick = () => refresh(true);
+$("#signout").onclick = () => signOut();
+$("#query").oninput = render;
+$("#filters").onchange = render;
+$("#filters").onreset = e => {
+  e.preventDefault();
+  $("#kind").value = $("#status").value = "";
+  render();
+};
+$("#reset").onclick = resetFilters;
+for (const tab of tabs) {
+  tab.onclick = () => {
+    changeScope(tab.dataset.scope);
+    render();
+  };
+}
+$("#list").onclick = e => {
+  const row = e.target.closest(".row");
+  if (!row) return;
+  selectedID = row.dataset.id;
+  $(".scroll").scrollTop = 0;
+  render();
+  $("#workspace").classList.add("viewing");
+  if (matchMedia("(max-width: 800px)").matches) $("#title").focus();
+};
+$("#back").onclick = () => {
+  $("#workspace").classList.remove("viewing");
+  $('.row[aria-current="true"]')?.focus();
+};
+$("#copy-id").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(selectedID);
+    notify("Task ID copied");
+  } catch {
+    notify(selectedID);
+  }
+};
+$("#advance").onclick = () => {
+  const action = $("#advance").dataset.action;
+  if (action === "claim" || action === "start") act(action);
+  else respond(action);
+};
+$("#reject").onclick = () => respond("reject");
+$("#dismiss").onclick = () => $("dialog").close();
+$("#response").onsubmit = e => {
+  e.preventDefault();
+  const action = e.currentTarget.dataset.action;
+  try {
+    act(action, payloadFor(action));
+  } catch (err) {
+    $("#response .error").textContent = err.message;
+  }
+};
+
+connect();
+setInterval(() => {
+  if (!document.hidden) refresh();
+}, 15000);

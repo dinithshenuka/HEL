@@ -1,10 +1,31 @@
 package main
 
 import (
+	"github.com/d15labs/hel/internal/httpapi"
 	"os"
 	"strings"
 	"testing"
 )
+
+func TestTransport(t *testing.T) {
+	for _, tc := range []struct {
+		host, base, cert, key string
+		container, ok         bool
+	}{
+		{"0.0.0.0", "http://hel.example", "", "", false, false},
+		{"0.0.0.0", "https://hel.example", "", "", false, false},
+		{"0.0.0.0", "https://hel.example", "cert", "key", false, true},
+		{"127.0.0.1", "https://hel.example", "", "", false, true},
+		{"127.0.0.1", "http://hel.example", "", "", false, false},
+		{"0.0.0.0", "http://127.0.0.1:8080", "", "", true, true},
+		{"0.0.0.0", "http://hel.example", "", "", true, false},
+	} {
+		cfg := httpapi.Config{BaseURL: tc.base}
+		if err := validateTransport(&cfg, tc.host, tc.cert, tc.key, tc.container); (err == nil) != tc.ok {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+}
 
 func TestCredentialFile(t *testing.T) {
 	path := t.TempDir() + "/tokens.json"

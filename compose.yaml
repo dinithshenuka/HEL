@@ -21,6 +21,7 @@ services:
       - "127.0.0.1:8080:8080"
     environment:
       DATABASE_URL: postgres://hel:${HEL_DB_PASSWORD:?Set HEL_DB_PASSWORD}@db:5432/hel?sslmode=disable
+      HEL_LOCAL_CONTAINER: "1"
       HEL_BASE_URL: http://127.0.0.1:8080
       HEL_TOKENS: ${HEL_TOKENS:?Set HEL_TOKENS as described in README.md}
 volumes:

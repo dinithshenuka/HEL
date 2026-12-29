@@ -84,7 +84,7 @@ export HEL_TOKENS_FILE="$HOME/.hel-credentials.json"
 
 To rotate or revoke a credential, replace the file and send SIGHUP to each HEL process. A successful reload invalidates all browser sessions. Invalid files leave the previous credentials active. Keep at least one account of each role. The original environment-only configuration uses static tokens and requires a restart for rotation.
 
-For a reverse proxy, set `HEL_BASE_URL` to the externally reachable HTTPS origin for discovery. HEL listens on `127.0.0.1:8080` by default. The [Docker image](Dockerfile) listens on all container interfaces and requires `HEL_BASE_URL`. Terminate TLS at the proxy. For a local container, publish the port on loopback and provide a database URL reachable from inside the container.
+HEL defaults to loopback HTTP. For a local TLS reverse proxy, keep HEL on loopback and set `HEL_BASE_URL` to the public HTTPS origin. For a direct external listener, also set `HEL_TLS_CERT` and `HEL_TLS_KEY` to the certificate chain and private key paths. The Docker image binds all container interfaces. Only the local Compose stack should use `HEL_LOCAL_CONTAINER=1`, which allows plaintext HTTP for a loopback origin. Keep the host port on loopback and the container network private.
 
 ### Local Docker Compose
 

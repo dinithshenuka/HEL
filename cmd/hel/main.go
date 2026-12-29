@@ -46,10 +46,10 @@ func run(parent context.Context, addr string, demo bool) error {
 	var service *tasks.Service
 	var db *postgres.Store
 	var webhook *jobs.Webhook
-
+	cert, key := os.Getenv("HEL_TLS_CERT"), os.Getenv("HEL_TLS_KEY")
 	file := os.Getenv("HEL_TOKENS_FILE")
 	if demo {
-		file = ""
+		cert, key, file = "", "", ""
 	}
 	if demo {
 		if !net.ParseIP(host).IsLoopback() {
@@ -78,6 +78,9 @@ func run(parent context.Context, addr string, demo bool) error {
 			cfg.BaseURL = strings.TrimRight(base, "/")
 		} else if host == "" || net.ParseIP(host).IsUnspecified() {
 			return errors.New("set HEL_BASE_URL for A2A discovery when listening on all interfaces")
+		}
+		if err := validateTransport(&cfg, host, cert, key, os.Getenv("HEL_LOCAL_CONTAINER") == "1"); err != nil {
+			return err
 		}
 		endpoint, secret := os.Getenv("HEL_WEBHOOK_URL"), os.Getenv("HEL_WEBHOOK_SECRET")
 		if endpoint != "" || secret != "" {
@@ -137,7 +140,13 @@ func run(parent context.Context, addr string, demo bool) error {
 	}
 	defer func() { cancel(); workers.Wait() }()
 	done := make(chan error, 1)
-	go func() { done <- server.ListenAndServe() }()
+	go func() {
+		if cert != "" {
+			done <- server.ListenAndServeTLS(cert, key)
+			return
+		}
+		done <- server.ListenAndServe()
+	}()
 	slog.Info("HEL listening", "url", cfg.BaseURL, "demo", demo)
 	select {
 	case err := <-done:
@@ -184,6 +193,29 @@ func credentials(raw string) (map[string]tasks.Actor, error) {
 		}
 	}
 	return tokens, nil
+}
+
+func validateTransport(cfg *httpapi.Config, host, cert, key string, container bool) error {
+	u, err := url.Parse(cfg.BaseURL)
+	if err != nil || u.Path != "" {
+		return errors.New("HEL_BASE_URL must be an origin")
+	}
+	loop := net.ParseIP(host).IsLoopback()
+	local := net.ParseIP(u.Hostname()).IsLoopback() || u.Hostname() == "localhost"
+	if cert != "" || key != "" {
+		if cert == "" || key == "" || u.Scheme != "https" {
+			return errors.New("TLS requires HEL_TLS_CERT, HEL_TLS_KEY and an HTTPS HEL_BASE_URL")
+		}
+		return nil
+	}
+	if loop && u.Scheme == "https" {
+		return nil
+	} // TLS terminates at a local proxy.
+	if (loop || container) && local && u.Scheme == "http" {
+		cfg.LocalOnly = true
+		return nil
+	}
+	return errors.New("external listeners require TLS, or bind to loopback behind an HTTPS proxy")
 }
 
 func loadCredentials(file string) (map[string]tasks.Actor, map[string]time.Time, error) {

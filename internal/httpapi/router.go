@@ -23,6 +23,7 @@ type Config struct {
 	Tokens    map[string]tasks.Actor
 	DemoToken string
 	Expires   map[string]time.Time
+	LocalOnly bool
 }
 
 func New(service *tasks.Service, cfg Config) http.Handler {
@@ -34,8 +35,11 @@ func New(service *tasks.Service, cfg Config) http.Handler {
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			w.Header().Set("Cache-Control", "no-store")
 			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-			if cfg.DemoToken != "" {
-				host, _, _ := net.SplitHostPort(r.Host)
+			if cfg.DemoToken != "" || cfg.LocalOnly {
+				host, _, err := net.SplitHostPort(r.Host)
+				if err != nil {
+					host = r.Host
+				}
 				if host != "localhost" && !net.ParseIP(host).IsLoopback() {
 					http.Error(w, "loopback only", 403)
 					return

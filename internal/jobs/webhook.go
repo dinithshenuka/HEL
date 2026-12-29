@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/d15labs/hel/internal/tasks"
@@ -41,7 +42,17 @@ func NewWebhook(endpoint, secret string) (*Webhook, error) {
 	}}, nil
 }
 
+const webhookWorkers = 4
+
 func (w *Webhook) Run(ctx context.Context, store Outbox) {
+	var wg sync.WaitGroup
+	for range webhookWorkers {
+		wg.Go(func() { w.worker(ctx, store) })
+	}
+	wg.Wait()
+}
+
+func (w *Webhook) worker(ctx context.Context, store Outbox) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for ctx.Err() == nil {

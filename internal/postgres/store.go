@@ -36,6 +36,51 @@ func Open(ctx context.Context, dsn string, destination string) (*Store, error) {
 
 func (s *Store) Close() { s.pool.Close() }
 
+func (s *Store) Ping(ctx context.Context) error {
+	return s.pool.Ping(ctx)
+}
+
+func sessionHash(id string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(id)))
+}
+
+func (s *Store) SaveSession(ctx context.Context, id string, actor tasks.Actor, until time.Time) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "DELETE FROM hel_sessions WHERE actor_id = $1 OR expires_at <= now()", actor.ID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "INSERT INTO hel_sessions (id, actor_id, actor_role, expires_at) VALUES ($1, $2, $3, $4)", sessionHash(id), actor.ID, actor.Role, until)
+		return err
+	})
+}
+
+func (s *Store) GetSession(ctx context.Context, id string, now time.Time) (tasks.Actor, bool, error) {
+	var actor tasks.Actor
+	var until time.Time
+	err := s.pool.QueryRow(ctx, "SELECT actor_id, actor_role, expires_at FROM hel_sessions WHERE id = $1", sessionHash(id)).Scan(&actor.ID, &actor.Role, &until)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return tasks.Actor{}, false, nil
+	}
+	if err != nil {
+		return tasks.Actor{}, false, err
+	}
+	if !now.Before(until) {
+		_, _ = s.pool.Exec(ctx, "DELETE FROM hel_sessions WHERE id = $1", sessionHash(id))
+		return tasks.Actor{}, false, nil
+	}
+	return actor, true, nil
+}
+
+func (s *Store) DeleteSession(ctx context.Context, id string) error {
+	_, err := s.pool.Exec(ctx, "DELETE FROM hel_sessions WHERE id = $1", sessionHash(id))
+	return err
+}
+
+func (s *Store) ClearSessions(ctx context.Context) error {
+	_, err := s.pool.Exec(ctx, "DELETE FROM hel_sessions")
+	return err
+}
+
 func (s *Store) Insert(ctx context.Context, t tasks.Task, key, fingerprint string) (tasks.Task, error) {
 	const insert = `INSERT INTO hel_tasks
 		(id, creator, idempotency_key, fingerprint, created_at, due_at, version, payload)
@@ -48,7 +93,7 @@ func (s *Store) Insert(ctx context.Context, t tasks.Task, key, fingerprint strin
 			return err
 		}
 		var full bool
-		if err := tx.QueryRow(ctx, `SELECT count(*) >= $2 FROM hel_tasks WHERE creator=$1 AND payload->>'status' IN ('pending','assigned','in_progress') AND (due_at IS NULL OR due_at > $3)`, t.CreatedBy, tasks.MaxOpen, t.CreatedAt).Scan(&full); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT count(*) >= $2 FROM hel_tasks WHERE creator=$1 AND status IN ('pending','assigned','in_progress') AND (due_at IS NULL OR due_at > $3)`, t.CreatedBy, tasks.MaxOpen, t.CreatedAt).Scan(&full); err != nil {
 			return err
 		}
 		if full {
@@ -99,12 +144,12 @@ func (s *Store) Get(ctx context.Context, id string) (tasks.Task, error) {
 func (s *Store) List(ctx context.Context, creator string, f tasks.Filter, now time.Time) (tasks.Page, error) {
 	// Apply deadlines before filtering so unswept tasks appear on the correct page.
 	const where = ` FROM hel_tasks WHERE ($1::text='' OR creator=$1)
- AND ($2::text='' OR payload->>'context_id'=$2)
- AND ($3::text[] IS NULL OR (CASE WHEN due_at <= $4 THEN 'expired' ELSE payload->>'status' END)=ANY($3))
+ AND ($2::text='' OR context_id=$2)
+ AND ($3::text[] IS NULL OR (CASE WHEN due_at <= $4 THEN 'expired' ELSE status END)=ANY($3))
  AND ($5::timestamptz IS NULL OR (CASE WHEN due_at <= $4 THEN $4 ELSE (payload->>'updated_at')::timestamptz END)>$5)
- AND ($6::text='' OR payload->>'kind'=$6)
- AND ($7::text='' OR COALESCE(payload->>'assignee','')=$7)
- AND ($8::text='' OR position(lower($8) in lower(concat_ws(' ', payload->>'title', id, creator, COALESCE(payload->>'assignee',''), COALESCE(payload->>'description',''))))>0)`
+ AND ($6::text='' OR kind=$6)
+ AND ($7::text='' OR assignee=$7)
+ AND ($8::text='' OR position(lower($8) in lower(concat_ws(' ', payload->>'title', id, creator, assignee, COALESCE(payload->>'description',''))))>0)`
 	args := []any{creator, f.ContextID, f.Statuses, now, f.After, f.Kind, f.Assignee, f.Query}
 	var page tasks.Page
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {

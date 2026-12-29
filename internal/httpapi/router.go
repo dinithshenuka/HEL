@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -25,6 +26,8 @@ type Config struct {
 	DemoToken string
 	Expires   map[string]time.Time
 	LocalOnly bool
+	Sessions  SessionStore
+	Ready     func(context.Context) error
 }
 
 type Handler struct {
@@ -59,6 +62,17 @@ func New(service *tasks.Service, cfg Config) *Handler {
 		})
 	})
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
+	r.Get("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		if cfg.Ready != nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+			defer cancel()
+			if err := cfg.Ready(ctx); err != nil {
+				writeError(w, 503, "service not ready")
+				return
+			}
+		}
+		writeJSON(w, 200, map[string]string{"status": "ok"})
+	})
 	if cfg.DemoToken != "" {
 		r.Get("/demo.json", func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 200, map[string]string{"token": cfg.DemoToken})

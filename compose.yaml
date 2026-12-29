@@ -3,12 +3,14 @@ services:
     image: postgres:17-alpine
     environment:
       POSTGRES_DB: hel
-      POSTGRES_USER: hel
-      POSTGRES_PASSWORD: ${HEL_DB_PASSWORD:?Set HEL_DB_PASSWORD to a random hex string}
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${HEL_ADMIN_PASSWORD:?Set HEL_ADMIN_PASSWORD to a separate random hex string}
+      HEL_DB_PASSWORD: ${HEL_DB_PASSWORD:?Set HEL_DB_PASSWORD to a random hex string}
     volumes:
+      - ./docker/init.sql:/docker-entrypoint-initdb.d/hel.sql:ro
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U hel -d hel -h 127.0.0.1"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d hel -h 127.0.0.1"]
       interval: 3s
       timeout: 3s
       retries: 20
@@ -20,7 +22,7 @@ services:
     ports:
       - "127.0.0.1:8080:8080"
     environment:
-      DATABASE_URL: postgres://hel:${HEL_DB_PASSWORD:?Set HEL_DB_PASSWORD}@db:5432/hel?sslmode=disable
+      DATABASE_URL: postgres://hel_app:${HEL_DB_PASSWORD:?Set HEL_DB_PASSWORD}@db:5432/hel?sslmode=disable
       HEL_LOCAL_CONTAINER: "1"
       HEL_BASE_URL: http://127.0.0.1:8080
       HEL_TOKENS: ${HEL_TOKENS:?Set HEL_TOKENS as described in README.md}

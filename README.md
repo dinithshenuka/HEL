@@ -91,11 +91,14 @@ HEL defaults to loopback HTTP. For a local TLS reverse proxy, keep HEL on loopba
 Use the `HEL_TOKENS` export above, then run the following once to create a local database password and start HEL.
 
 ```sh
+export HEL_ADMIN_PASSWORD="$(openssl rand -hex 32)"
 export HEL_DB_PASSWORD="$(openssl rand -hex 32)"
 docker compose up --build
 ```
 
-Keep the same password and tokens for future starts. Compose stores PostgreSQL data in a named volume and publishes only HEL on [loopback](http://127.0.0.1:8080).
+Keep the same passwords and tokens for future starts. Compose stores PostgreSQL data in a named volume and publishes only HEL on [loopback](http://127.0.0.1:8080).
+
+On a new volume, PostgreSQL creates the non-superuser `hel_app` with a dedicated schema for HEL migrations. Existing volumes skip initialization. Before upgrading an old volume, back it up and migrate the existing tables and schema ownership to the restricted role. Do not point HEL at an empty schema if you need the original queue.
 
 ### Optional webhook
 

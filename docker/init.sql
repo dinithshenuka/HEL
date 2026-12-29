@@ -1,0 +1,4 @@
+\getenv app_password HEL_DB_PASSWORD
+CREATE ROLE hel_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD :'app_password';
+CREATE SCHEMA AUTHORIZATION hel_app;
+ALTER ROLE hel_app IN DATABASE hel SET search_path = hel_app;

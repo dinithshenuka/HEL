@@ -145,6 +145,16 @@ func New(service *tasks.Service, cfg Config) *Handler {
 			t, err := service.Act(ctx, tasks.ActorFrom(ctx), chi.URLParam(r, "id"), chi.URLParam(r, "action"), in)
 			respond(w, 200, t, err)
 		})
+		r.With(adminOnly).Delete("/v1/admin/tasks", func(w http.ResponseWriter, r *http.Request) {
+			ctx := r.Context()
+			deleted, err := service.DeleteAll(ctx, tasks.ActorFrom(ctx))
+			respond(w, 200, map[string]int{"deleted": deleted}, err)
+		})
+		r.With(adminOnly).Delete("/v1/admin/tasks/{id}", func(w http.ResponseWriter, r *http.Request) {
+			ctx := r.Context()
+			err := service.Delete(ctx, tasks.ActorFrom(ctx), chi.URLParam(r, "id"))
+			respond(w, 200, map[string]bool{"deleted": true}, err)
+		})
 	})
 	r.Mount("/", queue.Handler())
 	return &Handler{Handler: r, auth: auth}
@@ -154,6 +164,16 @@ func agentOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if tasks.ActorFrom(r.Context()).Role != "agent" {
 			writeError(w, 403, "agent token required")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func adminOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if tasks.ActorFrom(r.Context()).Role != "admin" {
+			writeError(w, 403, "admin token required")
 			return
 		}
 		next.ServeHTTP(w, r)

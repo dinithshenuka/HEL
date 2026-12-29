@@ -203,6 +203,38 @@ func (s *Store) Update(ctx context.Context, t tasks.Task, previousVersion int) e
 	})
 }
 
+func (s *Store) Delete(ctx context.Context, id string) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "DELETE FROM hel_webhooks WHERE task_id = $1", id); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, "DELETE FROM hel_tasks WHERE id = $1", id)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return tasks.ErrNotFound
+		}
+		return nil
+	})
+}
+
+func (s *Store) DeleteAll(ctx context.Context) (int, error) {
+	var deleted int
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "DELETE FROM hel_webhooks"); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, "DELETE FROM hel_tasks")
+		if err != nil {
+			return err
+		}
+		deleted = int(tag.RowsAffected())
+		return nil
+	})
+	return deleted, err
+}
+
 // Purge only old delivery metadata. The task and its audit history remain.
 func (s *Store) PurgeDeliveries(ctx context.Context) error {
 	_, err := s.pool.Exec(ctx, `DELETE FROM hel_webhooks WHERE task_id IN (

@@ -49,7 +49,7 @@ paths:
                 required: [id, role]
                 properties:
                   id: {type: string}
-                  role: {type: string, enum: [agent, human]}
+                  role: {type: string, enum: [agent, human, admin]}
         default: {$ref: '#/components/responses/Error'}
   /v1/tasks:
     get:
@@ -145,6 +145,38 @@ paths:
                 reason: {type: string, minLength: 1, maxLength: 2000}
       responses:
         '200': {$ref: '#/components/responses/Task'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/admin/tasks:
+    delete:
+      operationId: deleteAllTasks
+      summary: Delete all tasks (admin role required)
+      responses:
+        '200':
+          description: Number of deleted tasks
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted: {type: integer, minimum: 0}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/admin/tasks/{id}:
+    delete:
+      operationId: deleteTask
+      summary: Delete a single task by ID (admin role required)
+      parameters:
+        - $ref: '#/components/parameters/ID'
+      responses:
+        '200':
+          description: Task deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted: {type: boolean}
         default: {$ref: '#/components/responses/Error'}
 components:
   securitySchemes:

@@ -120,6 +120,8 @@ type Store interface {
 	Get(ctx context.Context, id string) (Task, error)
 	List(ctx context.Context, creator string, f Filter, now time.Time) (Page, error)
 	Update(ctx context.Context, task Task, previousVersion int) error
+	Delete(ctx context.Context, id string) error
+	DeleteAll(ctx context.Context) (int, error)
 	Due(ctx context.Context, now time.Time) ([]Task, error)
 }
 
@@ -191,7 +193,7 @@ func (t *Task) record(status, action, actor string, now time.Time) {
 }
 
 func (s *Service) Get(ctx context.Context, actor Actor, id string) (Task, error) {
-	if actor.ID == "" || (actor.Role != "human" && actor.Role != "agent") {
+	if actor.ID == "" || (actor.Role != "human" && actor.Role != "agent" && actor.Role != "admin") {
 		return Task{}, ErrForbidden
 	}
 	if id == "" || len(id) > 256 || strings.ContainsRune(id, 0) {
@@ -208,7 +210,7 @@ func (s *Service) Get(ctx context.Context, actor Actor, id string) (Task, error)
 }
 
 func (s *Service) List(ctx context.Context, actor Actor, f Filter) (Page, error) {
-	if actor.ID == "" || (actor.Role != "human" && actor.Role != "agent") {
+	if actor.ID == "" || (actor.Role != "human" && actor.Role != "agent" && actor.Role != "admin") {
 		return Page{}, ErrForbidden
 	}
 	if f.Limit < 1 || f.Limit > 100 || f.Offset < 0 || strings.ContainsAny(f.ContextID+f.Kind+f.Assignee+f.Query, "\x00") {
@@ -336,6 +338,23 @@ func containsNUL(value any) bool {
 		}
 	}
 	return false
+}
+
+func (s *Service) Delete(ctx context.Context, actor Actor, id string) error {
+	if actor.ID == "" || actor.Role != "admin" {
+		return ErrForbidden
+	}
+	if id == "" || len(id) > 256 || strings.ContainsRune(id, 0) {
+		return ErrInvalid
+	}
+	return s.store.Delete(ctx, id)
+}
+
+func (s *Service) DeleteAll(ctx context.Context, actor Actor) (int, error) {
+	if actor.ID == "" || actor.Role != "admin" {
+		return 0, ErrForbidden
+	}
+	return s.store.DeleteAll(ctx)
 }
 
 // ExpireDue handles idle tasks. Reads also enforce deadlines between sweeps.

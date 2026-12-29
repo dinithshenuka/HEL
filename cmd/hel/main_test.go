@@ -43,4 +43,12 @@ func TestCredentialFile(t *testing.T) {
 	if _, _, err := loadCredentials(path); err == nil {
 		t.Fatal("accepted missing expiration")
 	}
+	withAdmin := `{"tokens":{"agent":{"bot":"` + strings.Repeat("x", 32) + `"},"human":{"ann":"` + strings.Repeat("y", 32) + `"},"admin":{"root":"` + strings.Repeat("z", 32) + `"}},"expires":{"ann":"2030-01-01T00:00:00Z","bot":"2030-01-01T00:00:00Z","root":"2030-01-01T00:00:00Z"}}`
+	if err := os.WriteFile(path, []byte(withAdmin), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tokens, _, err = loadCredentials(path)
+	if err != nil || len(tokens) != 3 || tokens[strings.Repeat("z", 32)].Role != "admin" {
+		t.Fatalf("failed to load admin credentials: %v %+v", err, tokens)
+	}
 }

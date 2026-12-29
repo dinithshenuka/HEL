@@ -156,6 +156,35 @@ func (s *MemoryStore) Update(_ context.Context, t Task, previous int) error {
 	return nil
 }
 
+func (s *MemoryStore) Delete(_ context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old, err := s.read(id)
+	if err != nil {
+		return err
+	}
+	if !old.Terminal() {
+		s.open[old.CreatedBy]--
+	}
+	delete(s.rows, id)
+	for k, sub := range s.keys {
+		if sub.id == id {
+			delete(s.keys, k)
+		}
+	}
+	return nil
+}
+
+func (s *MemoryStore) DeleteAll(_ context.Context) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := len(s.rows)
+	clear(s.rows)
+	clear(s.open)
+	clear(s.keys)
+	return n, nil
+}
+
 func (s *MemoryStore) Due(ctx context.Context, now time.Time) ([]Task, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

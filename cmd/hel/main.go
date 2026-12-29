@@ -59,6 +59,7 @@ func run(parent context.Context, addr string, demo bool) error {
 		cfg.Tokens = map[string]tasks.Actor{
 			cfg.DemoToken: human,
 			"demo-agent":  {ID: "ledger", Role: "agent"},
+			"demo-admin":  {ID: "admin", Role: "admin"},
 		}
 		service, err = tasks.Demo(parent, human)
 		if err != nil {
@@ -189,20 +190,30 @@ func sweep(ctx context.Context, s *tasks.Service) {
 
 func credentials(raw string) (map[string]tasks.Actor, error) {
 	var groups map[string]map[string]string
-	if json.Unmarshal([]byte(raw), &groups) != nil || len(groups) != 2 || len(groups["agent"]) == 0 || len(groups["human"]) == 0 {
+	if json.Unmarshal([]byte(raw), &groups) != nil || len(groups["agent"]) == 0 || len(groups["human"]) == 0 {
 		return nil, errors.New("HEL_TOKENS must define agent and human ID-to-token maps (see README), or use -demo")
+	}
+	for role := range groups {
+		if role != "agent" && role != "human" && role != "admin" {
+			return nil, errors.New("HEL_TOKENS roles must be agent, human, or admin")
+		}
 	}
 	validID := regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
 	validToken := regexp.MustCompile(`^[A-Za-z0-9._~+/-]{32,}={0,2}$`)
 	tokens := map[string]tasks.Actor{}
+	ids := map[string]struct{}{}
 	for role, accounts := range groups {
 		for id, token := range accounts {
 			if !validID.MatchString(id) || id == "system" || !validToken.MatchString(token) {
 				return nil, errors.New("invalid actor ID or token in HEL_TOKENS (minimum 32 token characters)")
 			}
-			if _, exists := tokens[token]; exists || groups["agent"][id] != "" && groups["human"][id] != "" {
+			if _, exists := tokens[token]; exists {
 				return nil, errors.New("each actor must have a unique ID and token")
 			}
+			if _, exists := ids[id]; exists {
+				return nil, errors.New("each actor must have a unique ID and token")
+			}
+			ids[id] = struct{}{}
 			tokens[token] = tasks.Actor{ID: id, Role: role}
 		}
 	}

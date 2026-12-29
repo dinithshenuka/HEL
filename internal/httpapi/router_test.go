@@ -90,3 +90,57 @@ func TestAgentApprovalAcrossTransports(t *testing.T) {
 		t.Fatal(raw)
 	}
 }
+
+func TestAdminDeleteTasks(t *testing.T) {
+	svc := tasks.New(tasks.NewMemoryStore())
+	router := New(svc, Config{
+		BaseURL: "https://hel.example",
+		Tokens: map[string]tasks.Actor{
+			"agent": {ID: "bot", Role: "agent"},
+			"human": {ID: "ann", Role: "human"},
+			"admin": {ID: "root", Role: "admin"},
+		},
+	})
+	call := func(method, path, token, body string, want int) string {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("%s %s got %d, want %d: %s", method, path, rec.Code, want, rec.Body)
+		}
+		return rec.Body.String()
+	}
+
+	first, err := svc.Create(t.Context(), tasks.Actor{ID: "bot", Role: "agent"}, tasks.CreateInput{Title: "First"}, "k1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := svc.Create(t.Context(), tasks.Actor{ID: "bot", Role: "agent"}, tasks.CreateInput{Title: "Second"}, "k2")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	call("DELETE", "/v1/admin/tasks/"+first.ID, "agent", "", 403)
+	call("DELETE", "/v1/admin/tasks/"+first.ID, "human", "", 403)
+	call("DELETE", "/v1/admin/tasks", "agent", "", 403)
+	call("DELETE", "/v1/admin/tasks", "human", "", 403)
+
+	call("GET", "/v1/tasks/"+first.ID, "admin", "", 200)
+	call("DELETE", "/v1/admin/tasks/"+first.ID, "admin", "", 200)
+	call("DELETE", "/v1/admin/tasks/"+first.ID, "admin", "", 404)
+	call("GET", "/v1/tasks/"+first.ID, "admin", "", 404)
+
+	// Remaining task is visible and wiped by DELETE /v1/admin/tasks.
+	call("GET", "/v1/tasks/"+second.ID, "admin", "", 200)
+	if got := call("DELETE", "/v1/admin/tasks", "admin", "", 200); !strings.Contains(got, `"deleted":1`) {
+		t.Fatalf("unexpected delete-all response: %s", got)
+	}
+	var page tasks.Page
+	raw := call("GET", "/v1/tasks", "admin", "", 200)
+	if err := json.Unmarshal([]byte(raw), &page); err != nil || page.Total != 0 || len(page.Tasks) != 0 {
+		t.Fatalf("expected empty queue after delete all: %s", raw)
+	}
+}

@@ -19,6 +19,8 @@ const actions = {
 };
 let token, user, selectedID, submitting, noticeTimer;
 let tasks = [];
+const pageSize = 50;
+let offset = 0;
 
 function parseJSON(text) {
   return JSON.parse(text, (key, value, context) => {
@@ -64,6 +66,7 @@ function signOut(message = "") {
   request++;
   token = user = selectedID = null;
   tasks = [];
+  offset = 0;
   sessionStorage.removeItem("hel.token");
   $("#workspace").hidden = $("#session").hidden = $("#loading").hidden = true;
   $("#profile").hidePopover();
@@ -119,15 +122,20 @@ async function connect() {
   }
 }
 
-async function refresh(manual = false) {
+async function refresh(manual = false, start = offset) {
   if (!user || submitting || $("dialog").open) return;
   const current = ++request;
   $("#reload").disabled = true;
   try {
-    const data = await api("tasks");
+    const data = await api(`tasks?limit=${pageSize}&offset=${start}`);
     // Ignore a response if a more recent action or session superseded it.
     if (current !== request || $("dialog").open) return;
     tasks = data.tasks || [];
+    offset = start;
+    $("#pages").hidden = data.total <= pageSize;
+    $("#pages span").textContent = `${start + 1}–${start + tasks.length} of ${data.total}`;
+    $("#prev").disabled = !start;
+    $("#next").disabled = start + tasks.length >= data.total;
     $("#connection").textContent = "Live";
     $("#connection").className = "live";
     render();
@@ -357,6 +365,8 @@ $("#login").onsubmit = e => {
   e.preventDefault();
   signIn($("#token").value.trim());
 };
+$("#prev").onclick = () => refresh(true, Math.max(0, offset - pageSize));
+$("#next").onclick = () => refresh(true, offset + pageSize);
 $("#reload").onclick = () => refresh(true);
 $("#signout").onclick = () => signOut();
 $("#query").oninput = render;

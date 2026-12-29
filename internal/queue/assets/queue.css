@@ -124,6 +124,7 @@ h1 { font-size: 32px; font-weight: 670; letter-spacing: -1.1px }
   background: var(--accent);
 }
 .tabs button[aria-pressed="true"] span { background: #def3eb }
+#pages:not([hidden]) { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; font-size: 13px }
 #list, .scroll { overflow: auto; scrollbar-width: thin; scrollbar-color: #cbd7d4 transparent }
 .row {
   width: 100%;

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/d15labs/hel/internal/a2a"
@@ -56,8 +57,20 @@ func New(service *tasks.Service, cfg Config) http.Handler {
 		r.Get("/v1/me", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, tasks.ActorFrom(r.Context())) })
 		r.Get("/v1/tasks", func(w http.ResponseWriter, r *http.Request) {
 			ctx := r.Context()
-			list, err := service.List(ctx, tasks.ActorFrom(ctx))
-			respond(w, 200, map[string]any{"tasks": list}, err)
+			filter := tasks.Filter{Limit: 50}
+			query := r.URL.Query()
+			for name, dest := range map[string]*int{"limit": &filter.Limit, "offset": &filter.Offset} {
+				if query.Has(name) {
+					n, err := strconv.Atoi(query.Get(name))
+					if err != nil {
+						writeError(w, 400, "invalid "+name)
+						return
+					}
+					*dest = n
+				}
+			}
+			page, err := service.List(ctx, tasks.ActorFrom(ctx), filter)
+			respond(w, 200, page, err)
 		})
 		r.Post("/v1/tasks", func(w http.ResponseWriter, r *http.Request) {
 			var in tasks.CreateInput

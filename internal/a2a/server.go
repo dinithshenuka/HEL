@@ -166,23 +166,22 @@ func (s *server) ListTasks(ctx context.Context, req *a2a.ListTasksRequest) (*a2a
 		}
 		offset = n
 	}
-	items, err := s.service.List(ctx, tasks.ActorFrom(ctx))
+	filter := tasks.Filter{Limit: limit, Offset: offset, ContextID: req.ContextID, After: req.StatusTimestampAfter}
+	if req.Status != "" {
+		filter.Statuses = []string{}
+		for _, status := range []string{"pending", "assigned", "in_progress", "approved", "completed", "rejected", "cancelled", "expired"} {
+			if state(status) == req.Status {
+				filter.Statuses = append(filter.Statuses, status)
+			}
+		}
+	}
+	items, err := s.service.List(ctx, tasks.ActorFrom(ctx), filter)
 	if err != nil {
 		return nil, protocolError(err)
 	}
-	page := &a2a.ListTasksResponse{PageSize: limit, Tasks: []*a2a.Task{}}
-	for _, item := range items {
-		if req.StatusTimestampAfter != nil && !item.UpdatedAt.After(*req.StatusTimestampAfter) {
-			continue
-		}
+	page := &a2a.ListTasksResponse{PageSize: limit, TotalSize: items.Total, Tasks: []*a2a.Task{}}
+	for _, item := range items.Tasks {
 		task := toTask(item)
-		if (req.Status != "" && task.Status.State != req.Status) || (req.ContextID != "" && task.ContextID != req.ContextID) {
-			continue
-		}
-		page.TotalSize++
-		if page.TotalSize <= offset || len(page.Tasks) == limit {
-			continue
-		}
 		if !req.IncludeArtifacts {
 			task.Artifacts = nil
 		}

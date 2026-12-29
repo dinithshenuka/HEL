@@ -69,17 +69,30 @@ func (s *Store) Get(ctx context.Context, id string) (tasks.Task, error) {
 	return task, err
 }
 
-func (s *Store) List(ctx context.Context, creator string) ([]tasks.Task, error) {
-	rows, err := s.pool.Query(ctx, `SELECT payload FROM hel_tasks
-		WHERE ($1 = '' OR creator = $1) ORDER BY created_at DESC, id DESC`, creator)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[tasks.Task])
+func (s *Store) List(ctx context.Context, creator string, f tasks.Filter, now time.Time) (tasks.Page, error) {
+	// Apply deadlines before filtering so unswept tasks appear on the correct page.
+	const where = ` FROM hel_tasks WHERE ($1::text='' OR creator=$1)
+ AND ($2::text='' OR payload->>'context_id'=$2)
+ AND ($3::text[] IS NULL OR (CASE WHEN due_at <= $4 THEN 'expired' ELSE payload->>'status' END)=ANY($3))
+ AND ($5::timestamptz IS NULL OR (CASE WHEN due_at <= $4 THEN $4 ELSE (payload->>'updated_at')::timestamptz END)>$5)`
+	args := []any{creator, f.ContextID, f.Statuses, now, f.After}
+	var page tasks.Page
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, "SELECT count(*)"+where, args...).Scan(&page.Total); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, "SELECT payload"+where+" ORDER BY created_at DESC,id DESC LIMIT $6 OFFSET $7", append(args, f.Limit, f.Offset)...)
+		if err != nil {
+			return err
+		}
+		page.Tasks, err = pgx.CollectRows(rows, pgx.RowTo[tasks.Task])
+		return err
+	})
+	return page, err
 }
 
 func (s *Store) Due(ctx context.Context, now time.Time) ([]tasks.Task, error) {
-	rows, err := s.pool.Query(ctx, "SELECT payload FROM hel_tasks WHERE due_at <= $1 ORDER BY due_at", now)
+	rows, err := s.pool.Query(ctx, "SELECT payload FROM hel_tasks WHERE due_at <= $1 ORDER BY due_at LIMIT 100", now)
 	if err != nil {
 		return nil, err
 	}

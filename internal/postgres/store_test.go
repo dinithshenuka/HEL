@@ -62,11 +62,14 @@ func TestTaskPersistence(t *testing.T) {
 	if _, err := s.Insert(ctx, other, "key", "body"); err != nil {
 		t.Fatal(err)
 	}
-	if list, err := s.List(ctx, ""); err != nil || len(list) != 2 || list[0].ID != other.ID {
+	if list, err := s.List(ctx, "", tasks.Filter{Limit: 100}, now); err != nil || len(list.Tasks) != 2 || list.Tasks[0].ID != other.ID {
 		t.Fatalf("list all = %v, %v", list, err)
 	}
-	if list, err := s.List(ctx, "agent"); err != nil || len(list) != 1 || list[0].ID != task.ID {
+	if list, err := s.List(ctx, "agent", tasks.Filter{Limit: 100}, now); err != nil || len(list.Tasks) != 1 || list.Tasks[0].ID != task.ID {
 		t.Fatalf("scoped list = %v, %v", list, err)
+	}
+	if page, err := s.List(ctx, "", tasks.Filter{Limit: 1, Statuses: []string{"expired"}}, deadline); err != nil || page.Total != 1 || len(page.Tasks) != 1 || page.Tasks[0].ID != task.ID {
+		t.Fatalf("deadline filter: %+v %v", page, err)
 	}
 	if due, err := s.Due(ctx, deadline); err != nil || len(due) != 1 || due[0].ID != task.ID {
 		t.Fatalf("due = %v, %v", due, err)

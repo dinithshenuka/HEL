@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -73,21 +74,35 @@ func (s *MemoryStore) Get(_ context.Context, id string) (Task, error) {
 	return s.read(id)
 }
 
-func (s *MemoryStore) List(_ context.Context, creator string) ([]Task, error) {
+func (s *MemoryStore) List(_ context.Context, creator string, f Filter, now time.Time) (Page, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var list []Task
 	for id := range s.rows {
 		t, err := s.read(id)
 		if err != nil {
-			return nil, err
+			return Page{}, err
 		}
-		if creator == "" || creator == t.CreatedBy {
-			list = append(list, t)
+		if creator != "" && creator != t.CreatedBy || f.ContextID != "" && f.ContextID != t.ContextID {
+			continue
 		}
+		status, updated := t.Status, t.UpdatedAt
+		if !t.Terminal() && t.ExpiresAt != nil && !t.ExpiresAt.After(now) {
+			status, updated = "expired", now
+		}
+		if f.Statuses != nil && !slices.Contains(f.Statuses, status) || f.After != nil && !updated.After(*f.After) {
+			continue
+		}
+		list = append(list, t)
 	}
-	slices.SortFunc(list, func(a, b Task) int { return b.CreatedAt.Compare(a.CreatedAt) })
-	return list, nil
+	slices.SortFunc(list, func(a, b Task) int {
+		if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 {
+			return c
+		}
+		return strings.Compare(b.ID, a.ID)
+	})
+	start := min(f.Offset, len(list))
+	return Page{Total: len(list), Tasks: list[start:min(start+f.Limit, len(list))]}, nil
 }
 
 func (s *MemoryStore) Update(_ context.Context, t Task, previous int) error {
@@ -109,8 +124,20 @@ func (s *MemoryStore) Update(_ context.Context, t Task, previous int) error {
 }
 
 func (s *MemoryStore) Due(ctx context.Context, now time.Time) ([]Task, error) {
-	list, err := s.List(ctx, "")
-	return slices.DeleteFunc(list, func(t Task) bool {
-		return t.Terminal() || t.ExpiresAt == nil || t.ExpiresAt.After(now)
-	}), err
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var due []Task
+	for id := range s.rows {
+		t, err := s.read(id)
+		if err != nil {
+			return nil, err
+		}
+		if !t.Terminal() && t.ExpiresAt != nil && !t.ExpiresAt.After(now) {
+			due = append(due, t)
+			if len(due) == 100 {
+				break
+			}
+		}
+	}
+	return due, nil
 }

@@ -82,4 +82,11 @@ func TestAgentApprovalAcrossTransports(t *testing.T) {
 	if got := tool("get_task", fmt.Sprintf(`{"id":%q}`, work.ID)); got.Result["id"] != json.Number("9007199254740993") {
 		t.Fatalf("MCP result: %v", got.Result)
 	}
+	call("GET", "/v1/tasks?limit=101", "client", "", 400)
+	call("GET", "/v1/tasks?offset=-1", "client", "", 400)
+	var page tasks.Page
+	raw := call("GET", "/v1/tasks?limit=1&offset=1", "client", "", 200)
+	if err := json.Unmarshal([]byte(raw), &page); err != nil || page.Total != 2 || len(page.Tasks) != 1 || page.Tasks[0].ID != approval.ID {
+		t.Fatal(raw)
+	}
 }

@@ -96,11 +96,23 @@ type Delivery struct {
 	Attempt int
 }
 
+type Filter struct {
+	Limit, Offset int
+	ContextID     string
+	Statuses      []string
+	After         *time.Time
+}
+
+type Page struct {
+	Tasks []Task `json:"tasks"`
+	Total int    `json:"total"`
+}
+
 type Store interface {
 	Replay(ctx context.Context, creator, key, fingerprint string) (Task, error)
 	Insert(ctx context.Context, task Task, key, fingerprint string) (Task, error)
 	Get(ctx context.Context, id string) (Task, error)
-	List(ctx context.Context, creator string) ([]Task, error)
+	List(ctx context.Context, creator string, f Filter, now time.Time) (Page, error)
 	Update(ctx context.Context, task Task, previousVersion int) error
 	Due(ctx context.Context, now time.Time) ([]Task, error)
 }
@@ -189,29 +201,32 @@ func (s *Service) Get(ctx context.Context, actor Actor, id string) (Task, error)
 	return s.expire(ctx, t, s.now())
 }
 
-func (s *Service) List(ctx context.Context, actor Actor) ([]Task, error) {
+func (s *Service) List(ctx context.Context, actor Actor, f Filter) (Page, error) {
 	if actor.ID == "" || (actor.Role != "human" && actor.Role != "agent") {
-		return nil, ErrForbidden
+		return Page{}, ErrForbidden
+	}
+	if f.Limit < 1 || f.Limit > 100 || f.Offset < 0 || strings.ContainsRune(f.ContextID, 0) {
+		return Page{}, ErrInvalid
 	}
 	creator := ""
 	if actor.Role == "agent" {
 		creator = actor.ID
 	}
-	list, err := s.store.List(ctx, creator)
-	if err != nil {
-		return nil, err
-	}
 	now := s.now()
-	for i, t := range list {
-		list[i], err = s.expire(ctx, t, now)
+	page, err := s.store.List(ctx, creator, f, now)
+	if err != nil {
+		return Page{}, err
+	}
+	for i, t := range page.Tasks {
+		page.Tasks[i], err = s.expire(ctx, t, now)
 		if err != nil {
-			return nil, err
+			return Page{}, err
 		}
 	}
-	if list == nil {
-		list = []Task{}
+	if page.Tasks == nil {
+		page.Tasks = []Task{}
 	}
-	return list, nil
+	return page, nil
 }
 
 func (s *Service) Act(ctx context.Context, actor Actor, id, action string, in ActionInput) (Task, error) {

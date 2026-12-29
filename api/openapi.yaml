@@ -30,7 +30,14 @@ paths:
   /v1/tasks:
     get:
       operationId: listTasks
-      summary: List all visible tasks in descending creation order
+      summary: List visible tasks in descending creation order
+      parameters:
+        - in: query
+          name: limit
+          schema: {type: integer, minimum: 1, maximum: 100, default: 50}
+        - in: query
+          name: offset
+          schema: {type: integer, minimum: 0, default: 0}
       responses:
         '200':
           description: Agents see their own submissions. Humans see the shared queue.
@@ -38,8 +45,9 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [tasks]
+                required: [tasks, total]
                 properties:
+                  total: {type: integer, minimum: 0}
                   tasks:
                     type: array
                     items: {$ref: '#/components/schemas/Task'}

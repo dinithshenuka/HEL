@@ -29,6 +29,23 @@ func newAccess(cfg Config) *access {
 	return &access{cfg: cfg, sessions: make(map[string]session), limits: make(map[tasks.Actor]*rate.Limiter)}
 }
 
+func (a *access) reload(tokens map[string]tasks.Actor, expires map[string]time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.cfg.Tokens = tokens
+	a.cfg.Expires = expires
+	clear(a.sessions)
+	active := make(map[tasks.Actor]struct{}, len(tokens))
+	for _, actor := range tokens {
+		active[actor] = struct{}{}
+	}
+	for actor := range a.limits {
+		if _, ok := active[actor]; !ok {
+			delete(a.limits, actor)
+		}
+	}
+}
+
 func (a *access) cookie(value string, age int) *http.Cookie {
 	secure := strings.HasPrefix(a.cfg.BaseURL, "https://")
 	name := "hel_session"

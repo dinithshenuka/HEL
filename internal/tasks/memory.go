@@ -36,7 +36,19 @@ func (s *MemoryStore) Insert(_ context.Context, t Task, key, fingerprint string)
 		return s.read(prev.id)
 	}
 	if s.open[t.CreatedBy] >= MaxOpen {
-		return Task{}, ErrQuota
+		active := 0
+		for id := range s.rows {
+			row, err := s.read(id)
+			if err != nil {
+				return Task{}, err
+			}
+			if row.CreatedBy == t.CreatedBy && !row.Terminal() && (row.ExpiresAt == nil || row.ExpiresAt.After(t.CreatedAt)) {
+				active++
+			}
+		}
+		if active >= MaxOpen {
+			return Task{}, ErrQuota
+		}
 	}
 	data, err := json.Marshal(t)
 	if err != nil {
@@ -90,6 +102,19 @@ func (s *MemoryStore) List(_ context.Context, creator string, f Filter, now time
 		}
 		if creator != "" && creator != t.CreatedBy || f.ContextID != "" && f.ContextID != t.ContextID {
 			continue
+		}
+		if f.Kind != "" && f.Kind != t.Kind || f.Assignee != "" && f.Assignee != t.Assignee {
+			continue
+		}
+		if f.Query != "" {
+			q := strings.ToLower(f.Query)
+			if !strings.Contains(strings.ToLower(t.Title), q) &&
+				!strings.Contains(strings.ToLower(t.ID), q) &&
+				!strings.Contains(strings.ToLower(t.CreatedBy), q) &&
+				!strings.Contains(strings.ToLower(t.Assignee), q) &&
+				!strings.Contains(strings.ToLower(t.Description), q) {
+				continue
+			}
 		}
 		status, updated := t.Status, t.UpdatedAt
 		if !t.Terminal() && t.ExpiresAt != nil && !t.ExpiresAt.After(now) {

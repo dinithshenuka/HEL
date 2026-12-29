@@ -17,10 +17,11 @@ const actions = {
   claim: "Claim task", start: "Start task", complete: "Complete task",
   approve: "Approve", reject: "Reject"
 };
-let user, selectedID, submitting, noticeTimer;
+let user, selectedID, submitting, noticeTimer, searchTimer;
 let tasks = [];
 const pageSize = 50;
 let offset = 0;
+let total = 0;
 
 function parseJSON(text) {
   return JSON.parse(text, (key, value, context) => {
@@ -99,8 +100,8 @@ async function signIn(key, demo = false) {
     $(".avatar").textContent = names.slice(0, 2).map(name => name[0]).join("").toUpperCase();
     $("#workspace").classList.remove("viewing");
     changeScope("open");
-    resetFilters();
-    await refresh(true);
+    $("#query").value = $("#kind").value = $("#status").value = "";
+    await refresh(true, 0);
   } catch (err) {
     signOut(!key && err.status === 401 ? "" : err.message);
   } finally {
@@ -127,15 +128,30 @@ async function refresh(manual = false, start = offset) {
   const current = ++request;
   $("#reload").disabled = true;
   try {
-    const data = await api(`tasks?limit=${pageSize}&offset=${start}`);
+    const params = new URLSearchParams({ limit: pageSize, offset: start });
+    const query = $("#query").value.trim();
+    const kind = $("#kind").value;
+    const status = $("#status").value;
+    if (query) params.set("q", query);
+    if (kind) params.set("kind", kind);
+    if (status) {
+      params.set("status", status);
+    } else if (scope === "closed") {
+      params.set("status", "completed,approved,rejected,expired,cancelled");
+    } else {
+      params.set("status", "pending,assigned,in_progress");
+    }
+    if (scope === "mine") params.set("assignee", user.id);
+    const data = await api("tasks?" + params.toString());
     // Ignore a response if a more recent action or session superseded it.
     if (current !== request || $("dialog").open) return;
     tasks = data.tasks || [];
+    total = data.total || 0;
     offset = start;
-    $("#pages").hidden = data.total <= pageSize;
-    $("#pages span").textContent = `${start + 1}–${start + tasks.length} of ${data.total}`;
+    $("#pages").hidden = total <= pageSize;
+    $("#pages span").textContent = `${start + 1}–${start + tasks.length} of ${total}`;
     $("#prev").disabled = !start;
-    $("#next").disabled = start + tasks.length >= data.total;
+    $("#next").disabled = start + tasks.length >= total;
     $("#connection").textContent = "Live";
     $("#connection").className = "live";
     render();
@@ -187,7 +203,7 @@ function changeScope(name) {
 
 function resetFilters() {
   $("#query").value = $("#kind").value = $("#status").value = "";
-  render();
+  refresh(true, 0);
 }
 
 function setStatus(el, value) {
@@ -222,7 +238,7 @@ function render() {
       .some(value => value?.toLowerCase().includes(query));
   });
   for (const tab of tabs) {
-    tab.querySelector("span").textContent = matches.filter(t => inScope(t, tab.dataset.scope)).length;
+    tab.querySelector("span").textContent = tab.dataset.scope === scope ? total : "";
   }
   const visible = matches.filter(t => inScope(t, scope) && (!status || t.status === status));
   const selection = visible.find(item => item.id === selectedID) || visible[0];
@@ -377,18 +393,21 @@ $("#signout").onclick = async () => {
     notify("Sign out failed. Retry when connected.");
   }
 };
-$("#query").oninput = render;
-$("#filters").onchange = render;
+$("#query").oninput = () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => refresh(true, 0), 200);
+};
+$("#filters").onchange = () => refresh(true, 0);
 $("#filters").onreset = e => {
   e.preventDefault();
   $("#kind").value = $("#status").value = "";
-  render();
+  refresh(true, 0);
 };
 $("#reset").onclick = resetFilters;
 for (const tab of tabs) {
   tab.onclick = () => {
     changeScope(tab.dataset.scope);
-    render();
+    refresh(true, 0);
   };
 }
 $("#list").onclick = e => {

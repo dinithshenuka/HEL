@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/d15labs/hel/internal/a2a"
@@ -26,7 +27,16 @@ type Config struct {
 	LocalOnly bool
 }
 
-func New(service *tasks.Service, cfg Config) http.Handler {
+type Handler struct {
+	http.Handler
+	auth *access
+}
+
+func (h *Handler) Reload(tokens map[string]tasks.Actor, expires map[string]time.Time) {
+	h.auth.reload(tokens, expires)
+}
+
+func New(service *tasks.Service, cfg Config) *Handler {
 	auth := newAccess(cfg)
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID, middleware.Recoverer, http.NewCrossOriginProtection().Handler)
@@ -65,8 +75,26 @@ func New(service *tasks.Service, cfg Config) http.Handler {
 		r.Get("/v1/me", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, tasks.ActorFrom(r.Context())) })
 		r.Get("/v1/tasks", func(w http.ResponseWriter, r *http.Request) {
 			ctx := r.Context()
-			filter := tasks.Filter{Limit: 50}
 			query := r.URL.Query()
+			filter := tasks.Filter{
+				Limit:    50,
+				Kind:     query.Get("kind"),
+				Assignee: query.Get("assignee"),
+				Query:    strings.TrimSpace(query.Get("q")),
+			}
+			if raw := query["status"]; len(raw) > 0 {
+				var statuses []string
+				for _, item := range raw {
+					for part := range strings.SplitSeq(item, ",") {
+						if part = strings.TrimSpace(part); part != "" {
+							statuses = append(statuses, part)
+						}
+					}
+				}
+				if len(statuses) > 0 {
+					filter.Statuses = statuses
+				}
+			}
 			for name, dest := range map[string]*int{"limit": &filter.Limit, "offset": &filter.Offset} {
 				if query.Has(name) {
 					n, err := strconv.Atoi(query.Get(name))
@@ -105,7 +133,7 @@ func New(service *tasks.Service, cfg Config) http.Handler {
 		})
 	})
 	r.Mount("/", queue.Handler())
-	return r
+	return &Handler{Handler: r, auth: auth}
 }
 
 func agentOnly(next http.Handler) http.Handler {

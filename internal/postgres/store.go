@@ -48,7 +48,7 @@ func (s *Store) Insert(ctx context.Context, t tasks.Task, key, fingerprint strin
 			return err
 		}
 		var full bool
-		if err := tx.QueryRow(ctx, `SELECT count(*) >= $2 FROM hel_tasks WHERE creator=$1 AND payload->>'status' IN ('pending','assigned','in_progress')`, t.CreatedBy, tasks.MaxOpen).Scan(&full); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT count(*) >= $2 FROM hel_tasks WHERE creator=$1 AND payload->>'status' IN ('pending','assigned','in_progress') AND (due_at IS NULL OR due_at > $3)`, t.CreatedBy, tasks.MaxOpen, t.CreatedAt).Scan(&full); err != nil {
 			return err
 		}
 		if full {
@@ -101,14 +101,17 @@ func (s *Store) List(ctx context.Context, creator string, f tasks.Filter, now ti
 	const where = ` FROM hel_tasks WHERE ($1::text='' OR creator=$1)
  AND ($2::text='' OR payload->>'context_id'=$2)
  AND ($3::text[] IS NULL OR (CASE WHEN due_at <= $4 THEN 'expired' ELSE payload->>'status' END)=ANY($3))
- AND ($5::timestamptz IS NULL OR (CASE WHEN due_at <= $4 THEN $4 ELSE (payload->>'updated_at')::timestamptz END)>$5)`
-	args := []any{creator, f.ContextID, f.Statuses, now, f.After}
+ AND ($5::timestamptz IS NULL OR (CASE WHEN due_at <= $4 THEN $4 ELSE (payload->>'updated_at')::timestamptz END)>$5)
+ AND ($6::text='' OR payload->>'kind'=$6)
+ AND ($7::text='' OR COALESCE(payload->>'assignee','')=$7)
+ AND ($8::text='' OR position(lower($8) in lower(concat_ws(' ', payload->>'title', id, creator, COALESCE(payload->>'assignee',''), COALESCE(payload->>'description',''))))>0)`
+	args := []any{creator, f.ContextID, f.Statuses, now, f.After, f.Kind, f.Assignee, f.Query}
 	var page tasks.Page
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, "SELECT count(*)"+where, args...).Scan(&page.Total); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, "SELECT payload"+where+" ORDER BY created_at DESC,id DESC LIMIT $6 OFFSET $7", append(args, f.Limit, f.Offset)...)
+		rows, err := tx.Query(ctx, "SELECT payload"+where+" ORDER BY created_at DESC,id DESC LIMIT $9 OFFSET $10", append(args, f.Limit, f.Offset)...)
 		if err != nil {
 			return err
 		}

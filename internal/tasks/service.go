@@ -104,6 +104,9 @@ type Filter struct {
 	ContextID     string
 	Statuses      []string
 	After         *time.Time
+	Kind          string
+	Assignee      string
+	Query         string
 }
 
 type Page struct {
@@ -208,7 +211,10 @@ func (s *Service) List(ctx context.Context, actor Actor, f Filter) (Page, error)
 	if actor.ID == "" || (actor.Role != "human" && actor.Role != "agent") {
 		return Page{}, ErrForbidden
 	}
-	if f.Limit < 1 || f.Limit > 100 || f.Offset < 0 || strings.ContainsRune(f.ContextID, 0) {
+	if f.Limit < 1 || f.Limit > 100 || f.Offset < 0 || strings.ContainsAny(f.ContextID+f.Kind+f.Assignee+f.Query, "\x00") {
+		return Page{}, ErrInvalid
+	}
+	if f.Kind != "" && f.Kind != "task" && f.Kind != "approval" {
 		return Page{}, ErrInvalid
 	}
 	creator := ""

@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -94,6 +95,9 @@ func (w *Webhook) send(ctx context.Context, t tasks.Task) bool {
 	if err != nil {
 		return false
 	}
-	defer res.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
+		res.Body.Close()
+	}()
 	return res.StatusCode >= 200 && res.StatusCode < 300
 }

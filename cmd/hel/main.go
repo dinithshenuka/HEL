@@ -15,7 +15,6 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -52,7 +51,7 @@ func run(parent context.Context, addr string, demo bool) error {
 		cert, key, file = "", "", ""
 	}
 	if demo {
-		if !net.ParseIP(host).IsLoopback() {
+		if !isLoopbackHost(host) {
 			return errors.New("demo must bind to a loopback IP")
 		}
 		human := tasks.Actor{ID: "alex.morgan", Role: "human"}
@@ -102,10 +101,9 @@ func run(parent context.Context, addr string, demo bool) error {
 	}
 
 	ctx, cancel := context.WithCancel(parent)
-	var routes atomic.Value
-	routes.Store(httpapi.New(service, cfg))
+	routes := httpapi.New(service, cfg)
 	server := &http.Server{
-		Addr: addr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { routes.Load().(http.Handler).ServeHTTP(w, r) }),
+		Addr: addr, Handler: routes,
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
 		WriteTimeout: 45 * time.Second, IdleTimeout: 90 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx },
@@ -126,9 +124,7 @@ func run(parent context.Context, addr string, demo bool) error {
 						slog.Error("credential reload failed", "error", err)
 						continue
 					}
-					next := cfg
-					next.Tokens, next.Expires = tokens, expires
-					routes.Store(httpapi.New(service, next))
+					routes.Reload(tokens, expires)
 					slog.Info("credentials reloaded, browser sessions invalidated")
 				}
 			}
@@ -211,13 +207,17 @@ func credentials(raw string) (map[string]tasks.Actor, error) {
 	return tokens, nil
 }
 
+func isLoopbackHost(host string) bool {
+	return host == "localhost" || net.ParseIP(host).IsLoopback()
+}
+
 func validateTransport(cfg *httpapi.Config, host, cert, key string, container bool) error {
 	u, err := url.Parse(cfg.BaseURL)
 	if err != nil || u.Path != "" {
 		return errors.New("HEL_BASE_URL must be an origin")
 	}
-	loop := net.ParseIP(host).IsLoopback()
-	local := net.ParseIP(u.Hostname()).IsLoopback() || u.Hostname() == "localhost"
+	loop := isLoopbackHost(host)
+	local := isLoopbackHost(u.Hostname())
 	if cert != "" || key != "" {
 		if cert == "" || key == "" || u.Scheme != "https" {
 			return errors.New("TLS requires HEL_TLS_CERT, HEL_TLS_KEY and an HTTPS HEL_BASE_URL")

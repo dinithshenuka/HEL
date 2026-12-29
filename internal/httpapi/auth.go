@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/d15labs/hel/internal/tasks"
+	"golang.org/x/time/rate"
 )
 
 const sessionLife = 30 * time.Minute
@@ -21,10 +22,11 @@ type access struct {
 	mu       sync.Mutex
 	cfg      Config
 	sessions map[string]session
+	limits   map[tasks.Actor]*rate.Limiter
 }
 
 func newAccess(cfg Config) *access {
-	return &access{cfg: cfg, sessions: make(map[string]session)}
+	return &access{cfg: cfg, sessions: make(map[string]session), limits: make(map[tasks.Actor]*rate.Limiter)}
 }
 
 func (a *access) cookie(value string, age int) *http.Cookie {
@@ -70,6 +72,14 @@ func (a *access) authorize(r *http.Request) (tasks.Actor, int) {
 	if expiry, ok := a.cfg.Expires[actor.ID]; ok && !now.Before(expiry) {
 		return tasks.Actor{}, 401
 	}
+	limiter := a.limits[actor]
+	if limiter == nil {
+		limiter = rate.NewLimiter(5, 30)
+		a.limits[actor] = limiter
+	}
+	if !limiter.Allow() {
+		return tasks.Actor{}, 429
+	}
 	return actor, 200
 }
 
@@ -81,7 +91,10 @@ func (a *access) authenticate(next http.Handler) http.Handler {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="hel"`)
 			writeError(w, 401, "valid bearer token required")
 			return
-
+		case 429:
+			w.Header().Set("Retry-After", "1")
+			writeError(w, 429, "request limit exceeded")
+			return
 		}
 		next.ServeHTTP(w, r.WithContext(tasks.WithActor(r.Context(), actor)))
 	})

@@ -65,3 +65,21 @@ func TestQueueSession(t *testing.T) {
 	call("DELETE", "/v1/session", "", c, true, 200)
 	call("GET", "/v1/me", "", c, true, 401)
 }
+
+func TestRequestLimits(t *testing.T) {
+	a := newAccess(Config{Tokens: map[string]tasks.Actor{"one": {ID: "a", Role: "agent"}, "two": {ID: "b", Role: "agent"}}})
+	r := httptest.NewRequest("GET", "/v1/me", nil)
+	r.Header.Set("Authorization", "Bearer one")
+	for range 30 {
+		if _, code := a.authorize(r); code != 200 {
+			t.Fatal(code)
+		}
+	}
+	if _, code := a.authorize(r); code != 429 {
+		t.Fatal(code)
+	}
+	r.Header.Set("Authorization", "Bearer two")
+	if _, code := a.authorize(r); code != 200 {
+		t.Fatal(code)
+	}
+}

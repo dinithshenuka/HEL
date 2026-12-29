@@ -75,6 +75,15 @@ Use the value of `HUMAN_TOKEN` to sign in. Each role maps unique account IDs to 
 
 The queue exchanges a human bearer token for a 30-minute HttpOnly, SameSite=Strict cookie. HTTPS also sets Secure and uses a host-only cookie prefix. Signing in again replaces that account's previous session on this server. Sessions live in memory, so use sticky routing with multiple replicas. Sign-out invalidates the session. REST clients can continue using bearer tokens directly.
 
+For expiring credentials, set `HEL_TOKENS_FILE` to a private JSON file outside the repository. It takes precedence over `HEL_TOKENS`. Supply the same role maps under `tokens` and an RFC3339 expiration for each ID under `expires`. Generate the file with the exported tokens above and adjust the example dates before use.
+
+```sh
+export HEL_TOKENS_FILE="$HOME/.hel-credentials.json"
+(umask 077 && printf '{"tokens":%s,"expires":{"atlas":"2030-01-01T00:00:00Z","alex":"2030-01-01T00:00:00Z"}}\n' "$HEL_TOKENS" > "$HEL_TOKENS_FILE")
+```
+
+To rotate or revoke a credential, replace the file and send SIGHUP to each HEL process. A successful reload invalidates all browser sessions. Invalid files leave the previous credentials active. Keep at least one account of each role. The original environment-only configuration uses static tokens and requires a restart for rotation.
+
 For a reverse proxy, set `HEL_BASE_URL` to the externally reachable HTTPS origin for discovery. HEL listens on `127.0.0.1:8080` by default. The [Docker image](Dockerfile) listens on all container interfaces and requires `HEL_BASE_URL`. Terminate TLS at the proxy. For a local container, publish the port on loopback and provide a database URL reachable from inside the container.
 
 ### Local Docker Compose

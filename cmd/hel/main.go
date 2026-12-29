@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -45,6 +46,11 @@ func run(parent context.Context, addr string, demo bool) error {
 	var service *tasks.Service
 	var db *postgres.Store
 	var webhook *jobs.Webhook
+
+	file := os.Getenv("HEL_TOKENS_FILE")
+	if demo {
+		file = ""
+	}
 	if demo {
 		if !net.ParseIP(host).IsLoopback() {
 			return errors.New("demo must bind to a loopback IP")
@@ -60,7 +66,7 @@ func run(parent context.Context, addr string, demo bool) error {
 			return err
 		}
 	} else {
-		cfg.Tokens, err = credentials(os.Getenv("HEL_TOKENS"))
+		cfg.Tokens, cfg.Expires, err = loadCredentials(file)
 		if err != nil {
 			return err
 		}
@@ -93,13 +99,38 @@ func run(parent context.Context, addr string, demo bool) error {
 	}
 
 	ctx, cancel := context.WithCancel(parent)
+	var routes atomic.Value
+	routes.Store(httpapi.New(service, cfg))
 	server := &http.Server{
-		Addr: addr, Handler: httpapi.New(service, cfg),
+		Addr: addr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { routes.Load().(http.Handler).ServeHTTP(w, r) }),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
 		WriteTimeout: 45 * time.Second, IdleTimeout: 90 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
 	var workers sync.WaitGroup
+	if file != "" {
+		reload := make(chan os.Signal, 1)
+		signal.Notify(reload, syscall.SIGHUP)
+		defer signal.Stop(reload)
+		workers.Go(func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-reload:
+					tokens, expires, err := loadCredentials(file)
+					if err != nil {
+						slog.Error("credential reload failed", "error", err)
+						continue
+					}
+					next := cfg
+					next.Tokens, next.Expires = tokens, expires
+					routes.Store(httpapi.New(service, next))
+					slog.Info("credentials reloaded, browser sessions invalidated")
+				}
+			}
+		})
+	}
 	workers.Go(func() { sweep(ctx, service) })
 	if webhook != nil {
 		workers.Go(func() { webhook.Run(ctx, db) })
@@ -153,4 +184,35 @@ func credentials(raw string) (map[string]tasks.Actor, error) {
 		}
 	}
 	return tokens, nil
+}
+
+func loadCredentials(file string) (map[string]tasks.Actor, map[string]time.Time, error) {
+	if file == "" {
+		tokens, err := credentials(os.Getenv("HEL_TOKENS"))
+		return tokens, nil, err
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return nil, nil, err
+	}
+	var config struct {
+		Tokens  json.RawMessage      `json:"tokens"`
+		Expires map[string]time.Time `json:"expires"`
+	}
+	if json.Unmarshal(raw, &config) != nil {
+		return nil, nil, errors.New("invalid credentials file")
+	}
+	tokens, err := credentials(string(config.Tokens))
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(config.Expires) != len(tokens) {
+		return nil, nil, errors.New("each account requires an expiration")
+	}
+	for _, actor := range tokens {
+		if config.Expires[actor.ID].IsZero() {
+			return nil, nil, errors.New("missing account expiration")
+		}
+	}
+	return tokens, config.Expires, nil
 }

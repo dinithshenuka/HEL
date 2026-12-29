@@ -44,6 +44,19 @@ func (s *MemoryStore) Insert(_ context.Context, t Task, key, fingerprint string)
 	return t, nil
 }
 
+func (s *MemoryStore) Replay(_ context.Context, creator, key, fingerprint string) (Task, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	prev, ok := s.keys[requestKey{creator, key}]
+	if !ok {
+		return Task{}, ErrNotFound
+	}
+	if prev.fingerprint != fingerprint {
+		return Task{}, ErrConflict
+	}
+	return s.read(prev.id)
+}
+
 func (s *MemoryStore) read(id string) (Task, error) {
 	data, ok := s.rows[id]
 	if !ok {

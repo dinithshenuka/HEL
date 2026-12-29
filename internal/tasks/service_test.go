@@ -58,6 +58,17 @@ func TestDeadlineAndRetries(t *testing.T) {
 		t.Fatalf("key reuse: %v", err)
 	}
 	now = deadline
+	if _, err := s.Create(ctx, agent, in, "key"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("late key conflict: %v", err)
+	}
+	in.Title = "Check stock"
+	if _, err := s.Create(ctx, agent, in, "unused"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("late creation: %v", err)
+	}
+	replay, err = s.Create(ctx, agent, in, "key")
+	if err != nil || replay.ID != first.ID || replay.Status != "expired" {
+		t.Fatalf("late replay: %+v %v", replay, err)
+	}
 	if _, err := s.Act(ctx, agent, first.ID, "cancel", ActionInput{}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("late cancel: %v", err)
 	}

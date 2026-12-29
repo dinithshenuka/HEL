@@ -44,11 +44,17 @@ func (s *Store) Insert(ctx context.Context, t tasks.Task, key, fingerprint strin
 		return t, nil
 	}
 	// A separate statement sees the winning transaction even after a concurrent insert.
-	const replay = `SELECT payload FROM hel_tasks
-		WHERE creator = $1 AND idempotency_key = $2 AND fingerprint = $3`
+	return s.Replay(ctx, t.CreatedBy, key, fingerprint)
+}
+
+func (s *Store) Replay(ctx context.Context, creator, key, fingerprint string) (tasks.Task, error) {
 	var existing tasks.Task
-	err = s.pool.QueryRow(ctx, replay, t.CreatedBy, key, fingerprint).Scan(&existing)
+	var saved string
+	err := s.pool.QueryRow(ctx, `SELECT payload,fingerprint FROM hel_tasks WHERE creator=$1 AND idempotency_key=$2`, creator, key).Scan(&existing, &saved)
 	if errors.Is(err, pgx.ErrNoRows) {
+		return tasks.Task{}, tasks.ErrNotFound
+	}
+	if err == nil && saved != fingerprint {
 		return tasks.Task{}, tasks.ErrConflict
 	}
 	return existing, err

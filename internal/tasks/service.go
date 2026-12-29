@@ -97,6 +97,7 @@ type Delivery struct {
 }
 
 type Store interface {
+	Replay(ctx context.Context, creator, key, fingerprint string) (Task, error)
 	Insert(ctx context.Context, task Task, key, fingerprint string) (Task, error)
 	Get(ctx context.Context, id string) (Task, error)
 	List(ctx context.Context, creator string) ([]Task, error)
@@ -134,14 +135,23 @@ func (s *Service) Create(ctx context.Context, actor Actor, in CreateInput, key s
 		return Task{}, ErrInvalid
 	}
 	now := s.now()
-	if in.ExpiresAt != nil && !in.ExpiresAt.After(now) {
-		return Task{}, fmt.Errorf("%w: deadline must be in the future", ErrInvalid)
-	}
 	payload, err := json.Marshal(in)
 	if err != nil {
 		return Task{}, ErrInvalid
 	}
 	fingerprint := fmt.Sprintf("%x", sha256.Sum256(payload))
+	if in.ExpiresAt != nil && !in.ExpiresAt.After(now) {
+		if key != "" {
+			existing, err := s.store.Replay(ctx, actor.ID, key, fingerprint)
+			if err == nil {
+				return s.expire(ctx, existing, now)
+			}
+			if !errors.Is(err, ErrNotFound) {
+				return Task{}, err
+			}
+		}
+		return Task{}, fmt.Errorf("%w: deadline must be in the future", ErrInvalid)
+	}
 	id := uuid.NewString()
 	if in.ContextID == "" {
 		in.ContextID = id

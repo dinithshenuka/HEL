@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"os"
@@ -75,7 +76,7 @@ func TestTaskPersistence(t *testing.T) {
 	}
 
 	task.Status, task.Version = "completed", 2
-	task.Result = map[string]any{"text": "done"}
+	task.Result = map[string]any{"text": "done", "id": json.Number("9007199254740993")}
 	if err := s.Update(ctx, task, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +88,7 @@ func TestTaskPersistence(t *testing.T) {
 	}
 	s = open() // A fresh instance must observe the same task and durable delivery.
 	retry := tasks.Task{ID: "retry", CreatedBy: task.CreatedBy, CreatedAt: now, Version: 1}
-	if got, err := s.Insert(ctx, retry, "key", "body"); err != nil || got.ID != task.ID || got.Result["text"] != "done" {
+	if got, err := s.Insert(ctx, retry, "key", "body"); err != nil || got.ID != task.ID || got.Result["text"] != "done" || got.Result["id"] != json.Number("9007199254740993") {
 		t.Fatalf("idempotent retry = %v, %v", got, err)
 	}
 	if _, err := s.Insert(ctx, retry, "key", "different"); !errors.Is(err, tasks.ErrConflict) {

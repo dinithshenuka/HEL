@@ -2,6 +2,7 @@
 package tasks
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -72,6 +73,14 @@ type Task struct {
 	UpdatedAt   time.Time      `json:"updated_at"`
 	Version     int            `json:"version"`
 	Events      []Event        `json:"events"`
+}
+
+// UnmarshalJSON preserves result numbers across JSONB and demo store reads.
+func (t *Task) UnmarshalJSON(data []byte) error {
+	type plain Task
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	return dec.Decode((*plain)(t))
 }
 
 func (t Task) Terminal() bool {

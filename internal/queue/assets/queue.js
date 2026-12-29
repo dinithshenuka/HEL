@@ -19,6 +19,19 @@ const actions = {
 };
 let token, user, selectedID, submitting, noticeTimer;
 let tasks = [];
+
+function parseJSON(text) {
+  return JSON.parse(text, (key, value, context) => {
+    if (typeof value !== "number") return value;
+    if (context && JSON.rawJSON && (!Number.isSafeInteger(value) || JSON.stringify(value) !== context.source)) {
+      return JSON.rawJSON(context.source);
+    }
+    if (Number.isInteger(value) && !Number.isSafeInteger(value)) {
+      throw new Error("Use a string for large integers in this browser.");
+    }
+    return value;
+  });
+}
 let scope = "open";
 let request = 0;
 
@@ -38,7 +51,7 @@ async function api(path, payload) {
     options.body = JSON.stringify(payload);
   }
   const res = await fetch("/v1/" + path, options);
-  const data = await res.json().catch(() => null);
+  const data = await res.text().then(parseJSON);
   if (!res.ok || !data) {
     const err = new Error(data?.error || "Could not load the queue. Please try again.");
     err.status = res.status;
@@ -298,8 +311,9 @@ function payloadFor(action) {
   if ($("#format").value === "text") return { result: { text: value } };
   let result;
   try {
-    result = JSON.parse(value);
-  } catch {
+    result = parseJSON(value);
+  } catch (err) {
+    if (!(err instanceof SyntaxError)) throw err;
     throw new Error("Check the JSON syntax and try again.");
   }
   if (!result || typeof result !== "object" || Array.isArray(result) || !Object.keys(result).length) {

@@ -112,6 +112,7 @@ func agentOnly(next http.Handler) http.Handler {
 
 func decode[T any](w http.ResponseWriter, r *http.Request, dest *T) bool {
 	dec := json.NewDecoder(r.Body)
+	dec.UseNumber()
 	dec.DisallowUnknownFields()
 	err := dec.Decode(&dest)
 	if err == nil && dest != nil {

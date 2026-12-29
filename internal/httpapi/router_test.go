@@ -70,4 +70,16 @@ func TestAgentApprovalAcrossTransports(t *testing.T) {
 	if !strings.Contains(a2a, `"TASK_STATE_COMPLETED"`) || !strings.Contains(a2a, `"approved":true`) {
 		t.Fatal(a2a)
 	}
+
+	work := tool("create_task", `{"title":"Record ID"}`)
+	path = "/v1/tasks/" + work.ID
+	call("POST", path+"/claim", "human", "{}", 200)
+	call("POST", path+"/start", "human", "{}", 200)
+	call("POST", path+"/complete", "human", `{"result":{"id":9007199254740993}}`, 200)
+	if got := call("GET", path, "client", "", 200); !strings.Contains(got, `"id":9007199254740993`) {
+		t.Fatal(got)
+	}
+	if got := tool("get_task", fmt.Sprintf(`{"id":%q}`, work.ID)); got.Result["id"] != json.Number("9007199254740993") {
+		t.Fatalf("MCP result: %v", got.Result)
+	}
 }

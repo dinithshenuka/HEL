@@ -1,0 +1,133 @@
+# HEL — Human Execution Layer
+
+HEL lets agents delegate work to people, request approvals, and retrieve structured results. One Go binary serves a browser queue, a Chi REST API, MCP tools and an A2A endpoint.
+
+## Try it locally
+
+With Go 1.26 or later, run the demo from this directory.
+
+```sh
+go run ./cmd/hel -demo
+```
+
+Open [the work queue](http://127.0.0.1:8080). The loopback demo signs you in as `alex.morgan` and seeds sample data. Restarting resets the queue. Demo credentials are public and only work in demo mode.
+
+Submit an approval from another terminal.
+
+```sh
+curl -sS http://127.0.0.1:8080/v1/tasks \
+  -H 'Authorization: Bearer demo-agent' \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: release-42' \
+  -d '{"kind":"approval","title":"Publish release 42?","description":"Review the changelog and confirm readiness."}'
+```
+
+Refresh the queue, select the request, choose **Claim task**, then approve or reject it. Read the decision with the returned ID.
+
+```sh
+curl -sS -H 'Authorization: Bearer demo-agent' http://127.0.0.1:8080/v1/tasks/TASK_ID
+```
+
+HEL records the decision. The calling agent is responsible for any subsequent action.
+
+## Task lifecycle
+
+| Actor | Operation | Outcome |
+| --- | --- | --- |
+| Agent | Submit a task or approval | `pending` |
+| Human | Claim pending work | `assigned` |
+| Assignee | Start work | `in_progress` |
+| Assignee | Complete an in-progress task with a nonempty JSON result | `completed` |
+| Assignee | Approve a claimed approval | `approved` |
+| Assignee | Reject claimed work with a reason | `rejected` |
+| Submitting agent | Cancel open work | `cancelled` |
+| HEL | Enforce an optional RFC3339 deadline | `expired` |
+
+Agents see their own submissions. All human accounts share one queue. Each successful transition increments the version and records an actor and timestamp. Concurrent claims have a single winner. Terminal tasks are final.
+
+## Agent interfaces
+
+Send an agent bearer token on every request except discovery and health checks. Request bodies are limited to 1 MiB.
+
+- **REST** supports submission, listing, retrieval and actions. Reuse the same `Idempotency-Key` and body when retrying a submission. Reusing a key for different input returns 409. See the [OpenAPI contract](api/openapi.yaml).
+- **MCP** uses stateless Streamable HTTP at `/mcp`. Call `create_task` with a title and optional `description`, `kind`, `expires_at` and `idempotency_key`. Poll `get_task` or call `cancel_task` with `{"id":"TASK_ID"}`.
+- **A2A** publishes a [local agent card](http://127.0.0.1:8080/.well-known/agent-card.json) and serves JSON-RPC at `/a2a` with `A2A-Version: 1.0`. Send text or a single data part matching the REST creation fields. The message ID deduplicates requests. Use `returnImmediately` for human work. Blocking calls return the current snapshot after 25 seconds. Use `GetTask`, `ListTasks` and `CancelTask` for follow-up. Streaming and per-request push subscriptions are disabled.
+
+```sh
+a2a send -a http://127.0.0.1:8080 --auth 'Bearer demo-agent' --async -o json 'Confirm the meeting room'
+a2a task get -a http://127.0.0.1:8080 --auth 'Bearer demo-agent' -o json TASK_ID
+```
+
+## Persistent workspace
+
+Provide a dedicated PostgreSQL database and a role that can create tables and indexes. HEL applies embedded migrations on startup. Set `DATABASE_URL` to your connection string. Generate distinct bearer tokens and keep the same values across restarts.
+
+```sh
+export AGENT_TOKEN="$(openssl rand -hex 32)"
+export HUMAN_TOKEN="$(openssl rand -hex 32)"
+export HEL_TOKENS="$(printf '{"agent":{"atlas":"%s"},"human":{"alex":"%s"}}' "$AGENT_TOKEN" "$HUMAN_TOKEN")"
+go run ./cmd/hel
+```
+
+Use the value of `HUMAN_TOKEN` to sign in. Each role maps unique account IDs to tokens of at least 32 characters. IDs accept letters, digits, dots, underscores and hyphens, start with a letter or digit, and have a 64-character limit. HEL reserves `system`.
+
+For a reverse proxy, set `HEL_BASE_URL` to the externally reachable HTTPS origin for discovery. HEL listens on `127.0.0.1:8080` by default. The [Docker image](Dockerfile) listens on all container interfaces and requires `HEL_BASE_URL`. Terminate TLS at the proxy. For a local container, publish the port on loopback and provide a database URL reachable from inside the container.
+
+### Optional webhook
+
+Set `HEL_WEBHOOK_URL` to one trusted HTTPS endpoint for the entire workspace and `HEL_WEBHOOK_SECRET` to a secret of at least 32 bytes. HEL queues a POST of each terminal task in the same transaction as the state change. The receiver should check the timestamp, verify the signature over the raw bytes, deduplicate by task ID and return a 2xx response. Failed deliveries retry with exponential backoff capped at 1,024 seconds.
+
+| Header | Value |
+| --- | --- |
+| `Idempotency-Key` | Task ID |
+| `X-HEL-Timestamp` | Unix time in seconds |
+| `X-HEL-Signature` | `sha256=` followed by hex HMAC-SHA256 of `timestamp + "." + rawBody` |
+
+## Build and test
+
+```sh
+go build -o bin/hel ./cmd/hel
+go vet ./...
+go test -race ./...
+```
+
+Set `HEL_TEST_DATABASE_URL` to a PostgreSQL URL to include the integration test. It creates and drops an isolated schema.
+
+## Working with coding agents
+
+Keep reasoning and replies brief. If a quick check doesn't resolve a problem, ask the project owner one focused question before spending more tokens. See [AGENTS.md](AGENTS.md).
+
+## Before working on protocol integrations
+
+Read the relevant project skill before making changes. For work spanning both protocols, read both.
+
+- [Model Context Protocol (MCP) server development](.agents/skills/build-mcp-server/SKILL.md) covers tool design, transport, and authentication. Adapt the examples to Go using the [MCP Go SDK](https://github.com/modelcontextprotocol/go-sdk).
+- [Agent2Agent (A2A) CLI](.agents/skills/a2a-cli/SKILL.md) covers agent discovery, task submission, and status checks. Run `a2a version` to verify the CLI is available before testing. For server implementation, consult the [A2A Go SDK](https://github.com/a2aproject/a2a-go).
+
+## Current project structure
+
+```text
+HEL/
+├── .agents/skills/
+│   ├── a2a-cli/           CLI instructions and usage notes
+│   └── build-mcp-server/  Server design guide and references
+├── .gitignore
+├── AGENTS.md             Instructions for coding agents
+├── api/                  OpenAPI specification
+├── cmd/hel/              Configuration and service startup
+├── internal/
+│   ├── tasks/            Lifecycle, approvals, audit events and demo store
+│   ├── httpapi/          Chi routes, authentication and REST handlers
+│   ├── queue/            Embedded browser interface
+│   ├── mcp/              Streamable HTTP tools
+│   ├── a2a/              Agent card and JSON-RPC handlers
+│   ├── postgres/         Persistence and transactional outbox
+│   └── jobs/             Signed webhook delivery and retries
+├── migrations/           PostgreSQL schema migrations
+├── Dockerfile
+├── go.mod
+├── go.sum
+└── README.md
+```
+
+Route REST, MCP, and A2A requests through the same task service so every entry point enforces the same permissions and state transitions.

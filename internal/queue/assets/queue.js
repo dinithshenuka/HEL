@@ -17,7 +17,7 @@ const actions = {
   claim: "Claim task", start: "Start task", complete: "Complete task",
   approve: "Approve", reject: "Reject"
 };
-let token, user, selectedID, submitting, noticeTimer;
+let user, selectedID, submitting, noticeTimer;
 let tasks = [];
 const pageSize = 50;
 let offset = 0;
@@ -44,8 +44,10 @@ function notify(message) {
   noticeTimer = setTimeout(() => { $("#notice").hidden = true; }, 4000);
 }
 
-async function api(path, payload) {
-  const headers = { Authorization: "Bearer " + token };
+async function api(path, payload, key) {
+  const headers = { "X-HEL-Queue": "1" };
+  if (user) headers["X-HEL-Actor"] = user.id;
+  if (key) headers.Authorization = "Bearer " + key;
   const options = { headers, signal: AbortSignal.timeout(15000) };
   if (payload) {
     headers["Content-Type"] = "application/json";
@@ -64,7 +66,7 @@ async function api(path, payload) {
 
 function signOut(message = "") {
   request++;
-  token = user = selectedID = null;
+  user = selectedID = null;
   tasks = [];
   offset = 0;
   sessionStorage.removeItem("hel.token");
@@ -81,13 +83,12 @@ function signOut(message = "") {
 
 async function signIn(key, demo = false) {
   $("#login button").disabled = true;
-  token = key;
+  $("#login").reset();
   try {
-    const actor = await api("me");
+    const actor = key ? await api("session", {}, key) : await api("me");
     if (actor.role !== "human") throw new Error("Use a human access token for the work queue.");
-    if (!demo) sessionStorage.setItem("hel.token", token);
+
     user = actor;
-    $("#login").reset();
     $("#login").hidden = $("#loading").hidden = true;
     $("#workspace").hidden = $("#session").hidden = false;
     $("#identity").textContent = actor.id;
@@ -101,22 +102,21 @@ async function signIn(key, demo = false) {
     resetFilters();
     await refresh(true);
   } catch (err) {
-    signOut(err.message);
+    signOut(!key && err.status === 401 ? "" : err.message);
   } finally {
     $("#login button").disabled = false;
   }
 }
 
 async function connect() {
-  const key = sessionStorage.getItem("hel.token");
-  if (key) return signIn(key);
+  sessionStorage.removeItem("hel.token");
   try {
     const res = await fetch("/demo.json", { cache: "no-store" });
     if (res.ok) {
       const demo = await res.json();
       if (demo.token) return signIn(demo.token, true);
     }
-    signOut();
+    return signIn();
   } catch {
     signOut("Connection failed. Check that HEL is running.");
   }
@@ -368,7 +368,15 @@ $("#login").onsubmit = e => {
 $("#prev").onclick = () => refresh(true, Math.max(0, offset - pageSize));
 $("#next").onclick = () => refresh(true, offset + pageSize);
 $("#reload").onclick = () => refresh(true);
-$("#signout").onclick = () => signOut();
+$("#signout").onclick = async () => {
+  try {
+    const res = await fetch("/v1/session", { method: "DELETE", headers: { "X-HEL-Queue": "1" } });
+    if (!res.ok) throw new Error();
+    signOut();
+  } catch {
+    notify("Sign out failed. Retry when connected.");
+  }
+};
 $("#query").oninput = render;
 $("#filters").onchange = render;
 $("#filters").onreset = e => {

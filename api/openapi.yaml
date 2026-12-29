@@ -12,6 +12,30 @@ paths:
       responses:
         '200':
           description: HTTP server is running
+  /v1/session:
+    parameters:
+      - in: header
+        name: X-HEL-Queue
+        required: true
+        schema: {type: string, const: '1'}
+    post:
+      operationId: createQueueSession
+      summary: Exchange a human token for a 30-minute HttpOnly session cookie
+      responses:
+        '200':
+          description: Signed-in human identity
+          headers:
+            Set-Cookie:
+              schema: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: endQueueSession
+      summary: Invalidate the current browser session and clear its cookie
+      security: []
+      responses:
+        '200':
+          description: Signed out
+        default: {$ref: '#/components/responses/Error'}
   /v1/me:
     get:
       operationId: currentActor

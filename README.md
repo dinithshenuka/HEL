@@ -71,6 +71,10 @@ go run ./cmd/hel
 
 Use the value of `HUMAN_TOKEN` to sign in. Each role maps unique account IDs to tokens of at least 32 characters. IDs accept letters, digits, dots, underscores and hyphens, start with a letter or digit, and have a 64-character limit. HEL reserves `system`.
 
+### Access and transport
+
+The queue exchanges a human bearer token for a 30-minute HttpOnly, SameSite=Strict cookie. HTTPS also sets Secure and uses a host-only cookie prefix. Signing in again replaces that account's previous session on this server. Sessions live in memory, so use sticky routing with multiple replicas. Sign-out invalidates the session. REST clients can continue using bearer tokens directly.
+
 For a reverse proxy, set `HEL_BASE_URL` to the externally reachable HTTPS origin for discovery. HEL listens on `127.0.0.1:8080` by default. The [Docker image](Dockerfile) listens on all container interfaces and requires `HEL_BASE_URL`. Terminate TLS at the proxy. For a local container, publish the port on loopback and provide a database URL reachable from inside the container.
 
 ### Local Docker Compose

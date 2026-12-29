@@ -8,7 +8,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
-	"strings"
+	"time"
 
 	"github.com/d15labs/hel/internal/a2a"
 	"github.com/d15labs/hel/internal/mcp"
@@ -22,9 +22,11 @@ type Config struct {
 	BaseURL   string
 	Tokens    map[string]tasks.Actor
 	DemoToken string
+	Expires   map[string]time.Time
 }
 
 func New(service *tasks.Service, cfg Config) http.Handler {
+	auth := newAccess(cfg)
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID, middleware.Recoverer, http.NewCrossOriginProtection().Handler)
 	r.Use(func(next http.Handler) http.Handler {
@@ -50,8 +52,10 @@ func New(service *tasks.Service, cfg Config) http.Handler {
 	}
 	card, rpc := a2a.New(service, cfg.BaseURL)
 	r.Method("GET", "/.well-known/agent-card.json", card)
+	r.Delete("/v1/session", auth.logout)
 	r.Group(func(r chi.Router) {
-		r.Use(cfg.authenticate)
+		r.Use(auth.authenticate)
+		r.Post("/v1/session", auth.login)
 		r.With(agentOnly).Handle("/mcp", mcp.New(service))
 		r.With(agentOnly).Handle("/a2a", rpc)
 		r.Get("/v1/me", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, tasks.ActorFrom(r.Context())) })
@@ -98,19 +102,6 @@ func New(service *tasks.Service, cfg Config) http.Handler {
 	})
 	r.Mount("/", queue.Handler())
 	return r
-}
-
-func (cfg Config) authenticate(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
-		actor, ok := cfg.Tokens[token]
-		if !ok || !strings.EqualFold(scheme, "Bearer") {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="hel"`)
-			writeError(w, 401, "valid bearer token required")
-			return
-		}
-		next.ServeHTTP(w, r.WithContext(tasks.WithActor(r.Context(), actor)))
-	})
 }
 
 func agentOnly(next http.Handler) http.Handler {

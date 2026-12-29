@@ -1,0 +1,24 @@
+# Go binaries, test output, and profiles
+/bin/
+/dist/
+/hel
+/hel.exe
+*.test
+*.prof
+/coverage/
+coverage.out
+coverage.html
+
+# Local Go workspace
+go.work
+go.work.sum
+
+# Local configuration
+.env
+.env.*
+!.env.example
+
+# Editor and macOS files
+.idea/
+.vscode/
+.DS_Store

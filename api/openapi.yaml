@@ -1,0 +1,154 @@
+openapi: 3.1.0
+info:
+  title: HEL task API
+  version: 0.1.0
+security:
+  - bearer: []
+paths:
+  /healthz:
+    get:
+      operationId: health
+      security: []
+      responses:
+        '200':
+          description: HTTP server is running
+  /v1/me:
+    get:
+      operationId: currentActor
+      responses:
+        '200':
+          description: Authenticated identity
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, role]
+                properties:
+                  id: {type: string}
+                  role: {type: string, enum: [agent, human]}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/tasks:
+    get:
+      operationId: listTasks
+      summary: List all visible tasks in descending creation order
+      responses:
+        '200':
+          description: Agents see their own submissions. Humans see the shared queue.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tasks]
+                properties:
+                  tasks:
+                    type: array
+                    items: {$ref: '#/components/schemas/Task'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createTask
+      summary: Submit a task or approval as an agent
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          description: Unique per agent and request, up to 256 bytes
+          schema: {type: string, maxLength: 256}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [title]
+              properties:
+                title: {type: string, minLength: 1, maxLength: 200}
+                description: {type: string, maxLength: 16000}
+                kind: {type: string, enum: [task, approval], default: task}
+                context_id: {type: string, maxLength: 256, description: Up to 256 bytes}
+                expires_at: {type: string, format: date-time, description: Future deadline}
+      responses:
+        '201': {$ref: '#/components/responses/Task'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/tasks/{id}:
+    get:
+      operationId: getTask
+      parameters:
+        - $ref: '#/components/parameters/ID'
+      responses:
+        '200': {$ref: '#/components/responses/Task'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/tasks/{id}/{action}:
+    post:
+      operationId: actOnTask
+      summary: Agents may cancel their own requests. Humans claim work and resolve their assignments.
+      parameters:
+        - $ref: '#/components/parameters/ID'
+        - in: path
+          name: action
+          required: true
+          schema: {type: string, enum: [claim, start, complete, approve, reject, cancel]}
+      requestBody:
+        description: Supply result for complete, reason for reject, and an empty object otherwise.
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                result: {type: object, minProperties: 1}
+                reason: {type: string, minLength: 1, maxLength: 2000}
+      responses:
+        '200': {$ref: '#/components/responses/Task'}
+        default: {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer}
+  parameters:
+    ID:
+      in: path
+      name: id
+      required: true
+      schema: {type: string, format: uuid}
+  responses:
+    Error:
+      description: Invalid request (400), missing credentials (401), forbidden (403), missing task (404), conflict (409), oversized body (413), or service error (500)
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error: {type: string}
+    Task:
+      description: Current task snapshot
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Task'}
+  schemas:
+    Task:
+      type: object
+      required: [id, title, description, kind, status, context_id, created_by, created_at, updated_at, version, events]
+      properties:
+        id: {type: string, format: uuid}
+        title: {type: string}
+        description: {type: string}
+        kind: {type: string, enum: [task, approval]}
+        status: {type: string, enum: [pending, assigned, in_progress, completed, approved, rejected, cancelled, expired]}
+        context_id: {type: string}
+        created_by: {type: string}
+        assignee: {type: string}
+        result: {type: object}
+        reason: {type: string}
+        expires_at: {type: string, format: date-time}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        version: {type: integer, minimum: 1}
+        events:
+          type: array
+          items:
+            type: object
+            required: [actor, action, at]
+            properties:
+              actor: {type: string}
+              action: {type: string}
+              at: {type: string, format: date-time}

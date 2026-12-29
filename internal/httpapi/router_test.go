@@ -1,0 +1,73 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/d15labs/hel/internal/tasks"
+)
+
+func TestAgentApprovalAcrossTransports(t *testing.T) {
+	router := New(tasks.New(tasks.NewMemoryStore()), Config{
+		BaseURL: "https://hel.example",
+		Tokens: map[string]tasks.Actor{
+			"client": {ID: "client", Role: "agent"},
+			"other":  {ID: "other", Role: "agent"},
+			"human":  {ID: "reviewer", Role: "human"},
+			"second": {ID: "second", Role: "human"},
+		},
+	})
+	call := func(method, path, token, body string, want int) string {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("A2A-Version", "1.0")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("%s %s got %d, want %d: %s", method, path, rec.Code, want, rec.Body)
+		}
+		return rec.Body.String()
+	}
+	call("GET", "/v1/tasks", "", "", 401)
+	call("POST", "/v1/tasks", "human", `{"title":"test"}`, 403)
+	call("POST", "/v1/tasks", "client", `{"title":"test","status":"approved"}`, 400)
+	call("POST", "/mcp", "human", "{}", 403)
+	call("POST", "/a2a", "human", "{}", 403)
+	call("GET", "/demo.json", "", "", 404)
+
+	tool := func(name, args string) tasks.Task {
+		t.Helper()
+		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, name, args)
+		raw := call("POST", "/mcp", "client", body, 200)
+		var response struct {
+			Result struct{ StructuredContent tasks.Task }
+		}
+		if err := json.Unmarshal([]byte(raw), &response); err != nil || response.Result.StructuredContent.ID == "" {
+			t.Fatalf("invalid MCP response: %s", raw)
+		}
+		return response.Result.StructuredContent
+	}
+	approval := tool("create_task", `{"kind":"approval","title":"Publish release?"}`)
+	path := "/v1/tasks/" + approval.ID
+	call("GET", path, "other", "", 404)
+	call("POST", path+"/claim", "client", "{}", 403)
+	call("POST", path+"/approve", "human", "{}", 409)
+	call("POST", path+"/claim", "human", "{}", 200)
+	call("POST", path+"/approve", "second", "{}", 403)
+	call("POST", path+"/approve", "human", "{}", 200)
+	call("POST", path+"/cancel", "client", "{}", 409)
+	result := tool("get_task", fmt.Sprintf(`{"id":%q}`, approval.ID))
+	if result.Status != "approved" || len(result.Events) != 3 {
+		t.Fatalf("bad approval: %+v", result)
+	}
+	a2a := call("POST", "/a2a", "client", fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"GetTask","params":{"id":%q}}`, approval.ID), 200)
+	if !strings.Contains(a2a, `"TASK_STATE_COMPLETED"`) || !strings.Contains(a2a, `"approved":true`) {
+		t.Fatal(a2a)
+	}
+}

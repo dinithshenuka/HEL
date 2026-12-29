@@ -102,7 +102,13 @@ On a new volume, PostgreSQL creates the non-superuser `hel_app` with a dedicated
 
 ### Optional webhook
 
-Set `HEL_WEBHOOK_URL` to one trusted HTTPS endpoint for the entire workspace and `HEL_WEBHOOK_SECRET` to a secret of at least 32 bytes. HEL queues a POST of each terminal task in the same transaction as the state change. The receiver should check the timestamp, verify the signature over the raw bytes, deduplicate by task ID and return a 2xx response. Failed deliveries retry with exponential backoff capped at 1,024 seconds.
+Set `HEL_WEBHOOK_URL` to one trusted HTTPS endpoint for the entire workspace and `HEL_WEBHOOK_SECRET` to a secret of at least 32 bytes. HEL queues a POST of each terminal task in the same transaction as the state change. The receiver should check the timestamp, verify the signature over the raw bytes, deduplicate by task ID and return a 2xx response. Failed deliveries retry with exponential backoff capped at 1,024 seconds. The worker stops after 12 attempts or seven days. Outbox rows are bound to the exact configured URL by digest. Changing the URL leaves old deliveries paused. Stop all older workers before upgrading. Pre-upgrade rows without a known destination are quarantined. Review undeliverable rows with the query below. HEL removes outbox metadata older than 30 days in hourly batches of up to 1,000, preserving task history.
+
+```sql
+SELECT task_id, attempt, created_at, destination
+FROM hel_webhooks
+WHERE destination IS NULL OR attempt >= 12 OR created_at <= now() - interval '7 days';
+```
 
 | Header | Value |
 | --- | --- |

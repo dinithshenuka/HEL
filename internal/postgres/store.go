@@ -3,7 +3,9 @@ package postgres
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/d15labs/hel/internal/tasks"
@@ -13,11 +15,11 @@ import (
 )
 
 type Store struct {
-	pool     *pgxpool.Pool
-	webhooks bool
+	pool        *pgxpool.Pool
+	destination string
 }
 
-func Open(ctx context.Context, dsn string, webhooks bool) (*Store, error) {
+func Open(ctx context.Context, dsn string, destination string) (*Store, error) {
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		return nil, err
@@ -26,7 +28,10 @@ func Open(ctx context.Context, dsn string, webhooks bool) (*Store, error) {
 		pool.Close()
 		return nil, err
 	}
-	return &Store{pool: pool, webhooks: webhooks}, nil
+	if destination != "" {
+		destination = fmt.Sprintf("%x", sha256.Sum256([]byte(destination)))
+	}
+	return &Store{pool: pool, destination: destination}, nil
 }
 
 func (s *Store) Close() { s.pool.Close() }
@@ -143,24 +148,32 @@ func (s *Store) Update(ctx context.Context, t tasks.Task, previousVersion int) e
 			}
 			return tasks.ErrConflict
 		}
-		if s.webhooks && t.Terminal() {
-			_, err = tx.Exec(ctx, "INSERT INTO hel_webhooks (task_id, available_at) VALUES ($1, $2)", t.ID, t.UpdatedAt)
+		if s.destination != "" && t.Terminal() {
+			_, err = tx.Exec(ctx, "INSERT INTO hel_webhooks (task_id, available_at,destination) VALUES ($1, $2,$3)", t.ID, t.UpdatedAt, s.destination)
 		}
 		return err
 	})
 }
 
+// Purge only old delivery metadata. The task and its audit history remain.
+func (s *Store) PurgeDeliveries(ctx context.Context) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM hel_webhooks WHERE task_id IN (
+ SELECT task_id FROM hel_webhooks WHERE created_at < now() - interval '30 days'
+ ORDER BY created_at LIMIT 1000 FOR UPDATE SKIP LOCKED)`)
+	return err
+}
+
 func (s *Store) NextDelivery(ctx context.Context, now time.Time) (*tasks.Delivery, error) {
 	// Claim and read in one statement. A crashed worker's lease expires automatically.
 	const claim = `WITH candidate AS (
-			SELECT task_id FROM hel_webhooks WHERE available_at <= $1
+			SELECT task_id FROM hel_webhooks WHERE available_at <= $1 AND destination=$3 AND attempt<12 AND created_at > $1::timestamptz - interval '7 days'
 			ORDER BY available_at, task_id LIMIT 1 FOR UPDATE SKIP LOCKED
 		)
 		UPDATE hel_webhooks AS w SET attempt = w.attempt + 1, available_at = $2
 		FROM candidate c JOIN hel_tasks t ON t.id = c.task_id
 		WHERE w.task_id = c.task_id RETURNING t.payload, w.attempt`
 	var delivery tasks.Delivery
-	err := s.pool.QueryRow(ctx, claim, now, now.Add(time.Minute)).Scan(&delivery.Task, &delivery.Attempt)
+	err := s.pool.QueryRow(ctx, claim, now, now.Add(time.Minute), s.destination).Scan(&delivery.Task, &delivery.Attempt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

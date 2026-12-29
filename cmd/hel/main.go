@@ -93,7 +93,7 @@ func run(parent context.Context, addr string, demo bool) error {
 		if dsn == "" {
 			return errors.New("set DATABASE_URL or run with -demo")
 		}
-		db, err = postgres.Open(parent, dsn, webhook != nil)
+		db, err = postgres.Open(parent, dsn, endpoint)
 		if err != nil {
 			return fmt.Errorf("open PostgreSQL: %w", err)
 		}
@@ -135,6 +135,22 @@ func run(parent context.Context, addr string, demo bool) error {
 		})
 	}
 	workers.Go(func() { sweep(ctx, service) })
+	if db != nil {
+		workers.Go(func() {
+			tick := time.NewTicker(time.Hour)
+			defer tick.Stop()
+			for {
+				if err := db.PurgeDeliveries(ctx); err != nil && ctx.Err() == nil {
+					slog.Error("purge deliveries", "error", err)
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-tick.C:
+				}
+			}
+		})
+	}
 	if webhook != nil {
 		workers.Go(func() { webhook.Run(ctx, db) })
 	}

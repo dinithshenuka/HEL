@@ -61,7 +61,11 @@ func (w *Webhook) Run(ctx context.Context, store Outbox) {
 			// Keep failed deliveries durable. Cap exponential backoff at ~17 minutes.
 			next := time.Now().Add(time.Second << min(delivery.Attempt, 10))
 			retryAt = &next
-			slog.Warn("retrying webhook", "id", delivery.Task.ID, "attempt", delivery.Attempt, "next", next)
+			if delivery.Attempt >= 12 {
+				slog.Error("webhook attempts exhausted", "id", delivery.Task.ID)
+			} else {
+				slog.Warn("retrying webhook", "id", delivery.Task.ID, "attempt", delivery.Attempt, "next", next)
+			}
 		}
 		if err := store.FinishDelivery(ctx, delivery.Task.ID, delivery.Attempt, retryAt); err != nil && ctx.Err() == nil {
 			slog.Error("acknowledge webhook", "error", err)

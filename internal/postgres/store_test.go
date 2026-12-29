@@ -40,7 +40,7 @@ func TestTaskPersistence(t *testing.T) {
 	query.Set("search_path", quoted)
 	u.RawQuery = query.Encode()
 	open := func() *Store {
-		store, err := Open(ctx, u.String(), true)
+		store, err := Open(ctx, u.String(), "https://example.test/hook")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -112,6 +112,18 @@ func TestTaskPersistence(t *testing.T) {
 			t.Fatalf("expected attempt %d, got %v", want, d)
 		}
 	}
+	// A different receiver must never inherit queued task data.
+	otherStore, err := Open(ctx, u.String(), "https://new.example.test/hook")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer otherStore.Close()
+	if d, err := otherStore.NextDelivery(ctx, now); err != nil || d != nil {
+		t.Fatalf("destination changed: %v %v", d, err)
+	}
+	if d, err := s.NextDelivery(ctx, now.Add(8*24*time.Hour)); err != nil || d != nil {
+		t.Fatalf("too old: %v %v", d, err)
+	}
 	checkAttempt(now, 1)
 	checkAttempt(now, 0)
 	checkAttempt(now.Add(time.Minute), 2)
@@ -127,6 +139,7 @@ func TestTaskPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkAttempt(deadline.Add(time.Hour), 0)
+
 	service := tasks.New(s)
 	actor := tasks.Actor{ID: "limited", Role: "agent"}
 	input := tasks.CreateInput{Title: "quota"}
@@ -140,5 +153,20 @@ func TestTaskPersistence(t *testing.T) {
 	}
 	if _, err := service.Create(ctx, actor, input, "1"); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `INSERT INTO hel_webhooks(task_id,available_at,attempt,destination)
+ VALUES ('first',now(),12,$1)`, s.destination); err != nil {
+		t.Fatal(err)
+	}
+	checkAttempt(now.Add(time.Hour), 0)
+	if _, err := s.pool.Exec(ctx, `UPDATE hel_webhooks SET created_at=now()-interval '31 days'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PurgeDeliveries(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM hel_webhooks").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("purge %d %v", count, err)
 	}
 }

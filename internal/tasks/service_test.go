@@ -129,3 +129,149 @@ func TestOpenQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPaidTaskLifecycleAndEdgeCases(t *testing.T) {
+	ctx := t.Context()
+	s := New(NewMemoryStore())
+	now := time.Date(2026, 12, 29, 2, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	agent := Actor{ID: "agent", Role: "agent"}
+	human := Actor{ID: "alex", Role: "human"}
+
+	// Approvals cannot require quotes.
+	if _, err := s.Create(ctx, agent, CreateInput{Title: "Bad", Kind: "approval", RequiresQuote: true}, ""); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("approval with quote: %v", err)
+	}
+
+	req := &Requester{Name: "Nilanthi Perera", Phone: "+94771234567", CanContactDirectly: true}
+	task, err := s.Create(ctx, agent, CreateInput{
+		Title:         "Check bike prices at showroom",
+		RequiresQuote: true,
+		Requester:     req,
+	}, "paid-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.Requester == nil || task.Requester.Name != "Nilanthi Perera" || !task.Requester.CanContactDirectly {
+		t.Fatalf("missing requester: %+v", task.Requester)
+	}
+
+	// Claim -> cannot start before quote & funding.
+	if _, err := s.Act(ctx, human, task.ID, "claim", ActionInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Act(ctx, human, task.ID, "start", ActionInput{}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("started unfunded paid task: %v", err)
+	}
+
+	// Unclaim returns task to pending.
+	unclaimed, err := s.Act(ctx, human, task.ID, "unclaim", ActionInput{})
+	if err != nil || unclaimed.Status != "pending" || unclaimed.Assignee != "" {
+		t.Fatalf("unclaim: %+v %v", unclaimed, err)
+	}
+
+	// Re-claim and quote.
+	if _, err := s.Act(ctx, human, task.ID, "claim", ActionInput{}); err != nil {
+		t.Fatal(err)
+	}
+	validUntil := now.Add(2 * time.Hour)
+	quoted, err := s.Act(ctx, human, task.ID, "quote", ActionInput{
+		Quote: &Quote{Amount: 2500, Currency: "lkr", Notes: "Showroom visit", ValidUntil: &validUntil},
+	})
+	if err != nil || quoted.Status != "quoted" || quoted.Quote.Currency != "LKR" {
+		t.Fatalf("quote: %+v %v", quoted, err)
+	}
+
+	// Human cannot fund; agent funds.
+	if _, err := s.Act(ctx, human, task.ID, "fund", ActionInput{PaymentRef: "pay_123"}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("human funded: %v", err)
+	}
+	funded, err := s.Act(ctx, agent, task.ID, "fund", ActionInput{PaymentRef: "pay_123"})
+	if err != nil || funded.Status != "funded" || funded.Payment == nil || funded.Payment.Status != "authorized" {
+		t.Fatalf("fund: %+v %v", funded, err)
+	}
+	// Idempotent retry with same payment_ref succeeds without bumping version; different ref conflicts.
+	retry, err := s.Act(ctx, agent, task.ID, "fund", ActionInput{PaymentRef: "pay_123"})
+	if err != nil || retry.Version != funded.Version || retry.Status != "funded" {
+		t.Fatalf("idempotent fund retry: %+v %v", retry, err)
+	}
+	if _, err := s.Act(ctx, agent, task.ID, "fund", ActionInput{PaymentRef: "pay_other"}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("conflicting fund retry: %v", err)
+	}
+
+	// Cannot unclaim once funded.
+	if _, err := s.Act(ctx, human, task.ID, "unclaim", ActionInput{}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("unclaimed funded task: %v", err)
+	}
+
+	// Start -> agent cannot cancel mid-work on paid task.
+	if _, err := s.Act(ctx, human, task.ID, "start", ActionInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Act(ctx, agent, task.ID, "cancel", ActionInput{}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("cancelled in-progress paid task: %v", err)
+	}
+
+	// Complete -> captures payment.
+	done, err := s.Act(ctx, human, task.ID, "complete", ActionInput{Result: map[string]any{"price_lkr": 985000}})
+	if err != nil || done.Status != "completed" || done.Payment.Status != "captured" {
+		t.Fatalf("complete: %+v %v", done, err)
+	}
+}
+
+func TestQuoteExpiryAndPaymentRelease(t *testing.T) {
+	ctx := t.Context()
+	s := New(NewMemoryStore())
+	now := time.Date(2026, 12, 29, 2, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	agent := Actor{ID: "agent", Role: "agent"}
+	human := Actor{ID: "alex", Role: "human"}
+
+	// Case 1: Quote expires before funding.
+	t1, err := s.Create(ctx, agent, CreateInput{Title: "Expiring quote", RequiresQuote: true}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Act(ctx, human, t1.ID, "claim", ActionInput{}); err != nil {
+		t.Fatal(err)
+	}
+	qExpiry := now.Add(time.Hour)
+	if _, err := s.Act(ctx, human, t1.ID, "quote", ActionInput{Quote: &Quote{Amount: 1000, Currency: "USD", ValidUntil: &qExpiry}}); err != nil {
+		t.Fatal(err)
+	}
+	now = qExpiry
+	if _, err := s.Act(ctx, agent, t1.ID, "fund", ActionInput{PaymentRef: "late"}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("funded expired quote: %v", err)
+	}
+	got, err := s.Get(ctx, agent, t1.ID)
+	if err != nil || got.Status != "expired" {
+		t.Fatalf("expected expired quote task: %+v %v", got, err)
+	}
+
+	// Case 2: Cancel a funded task releases payment hold.
+	t2, err := s.Create(ctx, agent, CreateInput{Title: "Cancel before start", RequiresQuote: true}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = s.Act(ctx, human, t2.ID, "claim", ActionInput{})
+	_, _ = s.Act(ctx, human, t2.ID, "quote", ActionInput{Quote: &Quote{Amount: 50, Currency: "USD"}})
+	_, _ = s.Act(ctx, agent, t2.ID, "fund", ActionInput{PaymentRef: "hold_1"})
+	cancelled, err := s.Act(ctx, agent, t2.ID, "cancel", ActionInput{})
+	if err != nil || cancelled.Status != "cancelled" || cancelled.Payment.Status != "released" {
+		t.Fatalf("cancel funded: %+v %v", cancelled, err)
+	}
+
+	// Case 3: Reject an in-progress paid task releases payment hold.
+	t3, err := s.Create(ctx, agent, CreateInput{Title: "Reject in progress", RequiresQuote: true}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = s.Act(ctx, human, t3.ID, "claim", ActionInput{})
+	_, _ = s.Act(ctx, human, t3.ID, "quote", ActionInput{Quote: &Quote{Amount: 50, Currency: "USD"}})
+	_, _ = s.Act(ctx, agent, t3.ID, "fund", ActionInput{PaymentRef: "hold_2"})
+	_, _ = s.Act(ctx, human, t3.ID, "start", ActionInput{})
+	rejected, err := s.Act(ctx, human, t3.ID, "reject", ActionInput{Reason: "Showroom closed permanently"})
+	if err != nil || rejected.Status != "rejected" || rejected.Payment.Status != "released" {
+		t.Fatalf("reject funded: %+v %v", rejected, err)
+	}
+}

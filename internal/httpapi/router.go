@@ -147,12 +147,21 @@ func New(service *tasks.Service, cfg Config) *Handler {
 		})
 		r.With(adminOnly).Delete("/v1/admin/tasks", func(w http.ResponseWriter, r *http.Request) {
 			ctx := r.Context()
-			deleted, err := service.DeleteAll(ctx, tasks.ActorFrom(ctx))
+			actor := tasks.ActorFrom(ctx)
+			deleted, err := service.DeleteAll(ctx, actor)
+			if err == nil {
+				slog.Warn("admin deleted all tasks", "actor", actor.ID, "deleted", deleted)
+			}
 			respond(w, 200, map[string]int{"deleted": deleted}, err)
 		})
 		r.With(adminOnly).Delete("/v1/admin/tasks/{id}", func(w http.ResponseWriter, r *http.Request) {
 			ctx := r.Context()
-			err := service.Delete(ctx, tasks.ActorFrom(ctx), chi.URLParam(r, "id"))
+			actor := tasks.ActorFrom(ctx)
+			id := chi.URLParam(r, "id")
+			err := service.Delete(ctx, actor, id)
+			if err == nil {
+				slog.Warn("admin deleted task", "actor", actor.ID, "task_id", id)
+			}
 			respond(w, 200, map[string]bool{"deleted": true}, err)
 		})
 	})

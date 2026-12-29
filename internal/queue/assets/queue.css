@@ -158,6 +158,8 @@ time { font-variant-numeric: tabular-nums; white-space: nowrap }
 .meta { grid-column: 2 / -1; gap: 10px }
 .status { gap: 7px; flex: none }
 [data-status="pending"] { --dot: #e09d23; --wash: #fff5dd; --label: #96610b }
+[data-status="quoted"] { --dot: #d97706; --wash: #fef3c7; --label: #92400e }
+[data-status="funded"] { --dot: #0d9488; --wash: #ccfbf1; --label: #115e59 }
 [data-status="in_progress"] { --dot: #3884da; --wash: #ebf4ff; --label: #255f9e }
 [data-status="assigned"] { --dot: #9670d1; --wash: #f1ebfc; --label: #6a46a0 }
 [data-status="rejected"] { --dot: #ce534a; --wash: #fff2f0; --label: #ac3d36 }
@@ -197,6 +199,12 @@ dd { font-weight: 520; margin: 5px 0 0 23px }
 #expires.soon { color: #ad650c }
 h3 { margin-bottom: 15px; font-size: 15px; font-weight: 620 }
 pre { font-size: 13px; background: #f6f8f8; padding: 13px 16px; border-radius: 8px; white-space: pre-wrap; margin-bottom: 22px }
+.card { background: #f6f8f8; padding: 14px 16px; border-radius: 10px; margin-bottom: 20px }
+.card h3 { margin-bottom: 8px }
+.card p { font-size: 14px; color: #344845; white-space: pre-wrap; line-height: 1.55 }
+.quote-row { display: grid; grid-template-columns: 2fr 1fr; gap: 12px; margin-top: 16px }
+#quote-fields label { margin-top: 14px }
+.quote-row label { margin-top: 0 }
 li { display: flex; gap: 11px; align-items: center; min-height: 28px; position: relative; color: #516260 }
 li strong { color: #273a37; font-weight: 570 }
 li + li { margin-top: 16px }
@@ -206,7 +214,8 @@ li + li::before { content: ""; position: absolute; top: -16px; bottom: calc(50% 
 li time { margin-left: auto }
 footer { padding: 20px var(--pad); border-top: 1px solid var(--line); gap: 12px }
 footer button { min-height: 45px; flex: 1 }
-#reject { flex: 0 0 32% }
+#unclaim { flex: 0 0 auto; padding-inline: 16px }
+#reject { flex: 0 0 28% }
 .empty { align-content: center; gap: 15px; flex: 1; color: var(--muted) }
 #placeholder svg { width: 34px; height: 34px; stroke-width: 1.4 }
 #loading { color: var(--muted); margin: 60px auto; text-align: center }

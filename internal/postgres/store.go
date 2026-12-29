@@ -93,7 +93,7 @@ func (s *Store) Insert(ctx context.Context, t tasks.Task, key, fingerprint strin
 			return err
 		}
 		var full bool
-		if err := tx.QueryRow(ctx, `SELECT count(*) >= $2 FROM hel_tasks WHERE creator=$1 AND status IN ('pending','assigned','in_progress') AND (due_at IS NULL OR due_at > $3)`, t.CreatedBy, tasks.MaxOpen, t.CreatedAt).Scan(&full); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT count(*) >= $2 FROM hel_tasks WHERE creator=$1 AND status IN ('pending','assigned','quoted','funded','in_progress') AND (due_at IS NULL OR due_at > $3)`, t.CreatedBy, tasks.MaxOpen, t.CreatedAt).Scan(&full); err != nil {
 			return err
 		}
 		if full {
@@ -149,7 +149,7 @@ func (s *Store) List(ctx context.Context, creator string, f tasks.Filter, now ti
  AND ($5::timestamptz IS NULL OR (CASE WHEN due_at <= $4 THEN $4 ELSE (payload->>'updated_at')::timestamptz END)>$5)
  AND ($6::text='' OR kind=$6)
  AND ($7::text='' OR assignee=$7)
- AND ($8::text='' OR position(lower($8) in lower(concat_ws(' ', payload->>'title', id, creator, assignee, COALESCE(payload->>'description',''))))>0)`
+ AND ($8::text='' OR position(lower($8) in lower(concat_ws(' ', payload->>'title', id, creator, assignee, COALESCE(payload->>'description',''), COALESCE(payload->'requester'->>'name',''), COALESCE(payload->'requester'->>'email',''), COALESCE(payload->'requester'->>'phone',''))))>0)`
 	args := []any{creator, f.ContextID, f.Statuses, now, f.After, f.Kind, f.Assignee, f.Query}
 	var page tasks.Page
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
@@ -176,10 +176,7 @@ func (s *Store) Due(ctx context.Context, now time.Time) ([]tasks.Task, error) {
 
 func (s *Store) Update(ctx context.Context, t tasks.Task, previousVersion int) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		due := t.ExpiresAt
-		if t.Terminal() {
-			due = nil
-		}
+		due := t.EffectiveDeadline()
 		const update = `UPDATE hel_tasks SET payload = $1, version = $2, due_at = $3
 			WHERE id = $4 AND version = $5`
 		tag, err := tx.Exec(ctx, update, t, t.Version, due, t.ID, previousVersion)

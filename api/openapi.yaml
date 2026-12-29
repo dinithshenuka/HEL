@@ -112,6 +112,8 @@ paths:
                 kind: {type: string, enum: [task, approval], default: task}
                 context_id: {type: string, maxLength: 256, description: Up to 256 bytes}
                 expires_at: {type: string, format: date-time, description: Future deadline}
+                requires_quote: {type: boolean, description: Require human quote and payment confirmation before work starts}
+                requester: {$ref: '#/components/schemas/Requester'}
       responses:
         '201': {$ref: '#/components/responses/Task'}
         default: {$ref: '#/components/responses/Error'}
@@ -132,9 +134,9 @@ paths:
         - in: path
           name: action
           required: true
-          schema: {type: string, enum: [claim, start, complete, approve, reject, cancel]}
+          schema: {type: string, enum: [claim, unclaim, quote, fund, start, complete, approve, reject, cancel]}
       requestBody:
-        description: Supply result for complete, reason for reject, and an empty object otherwise.
+        description: Supply quote for quote, payment_ref for fund, result for complete, reason for reject, and an empty object otherwise.
         content:
           application/json:
             schema:
@@ -143,6 +145,8 @@ paths:
               properties:
                 result: {type: object, minProperties: 1}
                 reason: {type: string, minLength: 1, maxLength: 2000}
+                quote: {$ref: '#/components/schemas/Quote'}
+                payment_ref: {type: string, minLength: 1, maxLength: 256}
       responses:
         '200': {$ref: '#/components/responses/Task'}
         default: {$ref: '#/components/responses/Error'}
@@ -211,10 +215,14 @@ components:
         title: {type: string}
         description: {type: string}
         kind: {type: string, enum: [task, approval]}
-        status: {type: string, enum: [pending, assigned, in_progress, completed, approved, rejected, cancelled, expired]}
+        status: {type: string, enum: [pending, assigned, quoted, funded, in_progress, completed, approved, rejected, cancelled, expired]}
         context_id: {type: string}
         created_by: {type: string}
         assignee: {type: string}
+        requires_quote: {type: boolean}
+        requester: {$ref: '#/components/schemas/Requester'}
+        quote: {$ref: '#/components/schemas/Quote'}
+        payment: {$ref: '#/components/schemas/Payment'}
         result: {type: object}
         reason: {type: string}
         expires_at: {type: string, format: date-time}
@@ -230,3 +238,30 @@ components:
               actor: {type: string}
               action: {type: string}
               at: {type: string, format: date-time}
+    Requester:
+      type: object
+      additionalProperties: false
+      properties:
+        name: {type: string, maxLength: 200}
+        email: {type: string, maxLength: 256}
+        phone: {type: string, maxLength: 64}
+        channel: {type: string, maxLength: 64}
+        can_contact_directly: {type: boolean}
+    Quote:
+      type: object
+      additionalProperties: false
+      required: [amount, currency]
+      properties:
+        amount: {type: number, exclusiveMinimum: 0}
+        currency: {type: string, pattern: '^[A-Z]{3}$'}
+        notes: {type: string, maxLength: 2000}
+        valid_until: {type: string, format: date-time}
+    Payment:
+      type: object
+      required: [reference, amount, currency, status, funded_at]
+      properties:
+        reference: {type: string}
+        amount: {type: number}
+        currency: {type: string}
+        status: {type: string, enum: [authorized, captured, released]}
+        funded_at: {type: string, format: date-time}

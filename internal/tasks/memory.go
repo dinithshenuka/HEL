@@ -42,7 +42,7 @@ func (s *MemoryStore) Insert(_ context.Context, t Task, key, fingerprint string)
 			if err != nil {
 				return Task{}, err
 			}
-			if row.CreatedBy == t.CreatedBy && !row.Terminal() && (row.ExpiresAt == nil || row.ExpiresAt.After(t.CreatedAt)) {
+			if due := row.EffectiveDeadline(); row.CreatedBy == t.CreatedBy && !row.Terminal() && (due == nil || due.After(t.CreatedAt)) {
 				active++
 			}
 		}
@@ -108,7 +108,11 @@ func (s *MemoryStore) List(_ context.Context, creator string, f Filter, now time
 		}
 		if f.Query != "" {
 			q := strings.ToLower(f.Query)
-			if !strings.Contains(strings.ToLower(t.Title), q) &&
+			reqMatch := t.Requester != nil && (strings.Contains(strings.ToLower(t.Requester.Name), q) ||
+				strings.Contains(strings.ToLower(t.Requester.Email), q) ||
+				strings.Contains(strings.ToLower(t.Requester.Phone), q))
+			if !reqMatch &&
+				!strings.Contains(strings.ToLower(t.Title), q) &&
 				!strings.Contains(strings.ToLower(t.ID), q) &&
 				!strings.Contains(strings.ToLower(t.CreatedBy), q) &&
 				!strings.Contains(strings.ToLower(t.Assignee), q) &&
@@ -117,7 +121,7 @@ func (s *MemoryStore) List(_ context.Context, creator string, f Filter, now time
 			}
 		}
 		status, updated := t.Status, t.UpdatedAt
-		if !t.Terminal() && t.ExpiresAt != nil && !t.ExpiresAt.After(now) {
+		if due := t.EffectiveDeadline(); due != nil && !due.After(now) {
 			status, updated = "expired", now
 		}
 		if f.Statuses != nil && !slices.Contains(f.Statuses, status) || f.After != nil && !updated.After(*f.After) {
@@ -194,7 +198,7 @@ func (s *MemoryStore) Due(ctx context.Context, now time.Time) ([]Task, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !t.Terminal() && t.ExpiresAt != nil && !t.ExpiresAt.After(now) {
+		if deadline := t.EffectiveDeadline(); deadline != nil && !deadline.After(now) {
 			due = append(due, t)
 			if len(due) == 100 {
 				break

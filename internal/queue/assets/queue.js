@@ -3,19 +3,20 @@
 const $ = selector => document.querySelector(selector);
 const tabs = document.querySelectorAll(".tabs button");
 const statuses = {
-  pending: "Pending", assigned: "Assigned", in_progress: "In progress",
-  completed: "Completed", approved: "Approved", rejected: "Rejected",
-  expired: "Expired", cancelled: "Cancelled"
+  pending: "Pending", assigned: "Assigned", quoted: "Quoted", funded: "Funded",
+  in_progress: "In progress", completed: "Completed", approved: "Approved",
+  rejected: "Rejected", expired: "Expired", cancelled: "Cancelled"
 };
-const open = new Set(["pending", "assigned", "in_progress"]);
+const open = new Set(["pending", "assigned", "quoted", "funded", "in_progress"]);
 const eventLabels = {
-  create: "created the request", claim: "claimed the request",
+  create: "created the request", claim: "claimed the request", unclaim: "released the claim",
+  quote: "submitted a price quote", fund: "confirmed payment authorization",
   start: "started work", complete: "submitted a result", approve: "approved the request",
   reject: "rejected the request", cancel: "cancelled the request", expire: "marked the request expired"
 };
 const actions = {
-  claim: "Claim task", start: "Start task", complete: "Complete task",
-  approve: "Approve", reject: "Reject"
+  claim: "Claim task", unclaim: "Unclaim", quote: "Send quote", start: "Start task",
+  complete: "Complete task", approve: "Approve", reject: "Reject"
 };
 let user, selectedID, submitting, noticeTimer, searchTimer;
 let tasks = [];
@@ -139,7 +140,7 @@ async function refresh(manual = false, start = offset) {
     } else if (scope === "closed") {
       params.set("status", "completed,approved,rejected,expired,cancelled");
     } else {
-      params.set("status", "pending,assigned,in_progress");
+      params.set("status", "pending,assigned,quoted,funded,in_progress");
     }
     if (scope === "mine") params.set("assignee", user.id);
     const data = await api("tasks?" + params.toString());
@@ -234,7 +235,7 @@ function render() {
   $("#count").textContent = count;
   const matches = tasks.filter(task => {
     if (kind && kind !== task.kind) return false;
-    return !query || [task.title, task.id, task.created_by, task.assignee, task.description]
+    return !query || [task.title, task.id, task.created_by, task.assignee, task.description, task.requester?.name, task.requester?.email, task.requester?.phone]
       .some(value => value?.toLowerCase().includes(query));
   });
   for (const tab of tabs) {
@@ -294,6 +295,41 @@ function showTask(task) {
   const soon = expires && open.has(task.status) && new Date(expires) - Date.now() <= 86400000;
   $("#expires").classList.toggle("soon", !!soon);
   $("#expires").textContent = expires ? fullTime(expires) : "No deadline";
+
+  if (task.requester) {
+    const r = task.requester;
+    const lines = [];
+    if (r.name) lines.push("Name: " + r.name);
+    if (r.email) lines.push("Email: " + r.email);
+    if (r.phone) lines.push("Phone: " + r.phone);
+    if (r.channel) lines.push("Channel: " + r.channel);
+    lines.push(r.can_contact_directly ? "Direct follow-up allowed" : "Contact via agent only");
+    $("#requester-info").textContent = lines.join("\n");
+    $("#requester").hidden = false;
+  } else {
+    $("#requester").hidden = true;
+  }
+
+  if (task.requires_quote || task.quote || task.payment) {
+    const lines = [];
+    if (task.quote) {
+      lines.push(`Quote: ${task.quote.currency} ${task.quote.amount}`);
+      if (task.quote.valid_until) lines.push("Valid until: " + fullTime(task.quote.valid_until));
+      if (task.quote.notes) lines.push("Notes: " + task.quote.notes);
+    } else if (task.requires_quote) {
+      lines.push("Quote required before payment and execution.");
+    }
+    if (task.payment) {
+      lines.push(`Payment: ${task.payment.status.toUpperCase()} (${task.payment.currency} ${task.payment.amount}, ref: ${task.payment.reference})`);
+    } else if (task.status === "quoted") {
+      lines.push("Payment: Waiting for agent to confirm payment authorization.");
+    }
+    $("#billing-info").textContent = lines.join("\n");
+    $("#billing").hidden = false;
+  } else {
+    $("#billing").hidden = true;
+  }
+
   $("#outcome").hidden = !(task.reason || task.result);
   $("#outcome h3").textContent = task.reason ? "Rejection reason" : "Result";
   $("#outcome pre").textContent = task.reason || JSON.stringify(task.result, null, 2) || "";
@@ -302,33 +338,61 @@ function showTask(task) {
   const mine = task.assignee === user.id;
   $("footer").hidden = !open.has(task.status) || (!mine && task.status !== "pending");
   $("#reject").hidden = !mine;
+  $("#unclaim").hidden = !(mine && (task.status === "assigned" || task.status === "quoted"));
   let action = "claim";
   if (mine) {
-    action = task.status === "assigned" ? "start" : "complete";
-    if (task.kind === "approval") action = "approve";
+    if (task.kind === "approval") {
+      action = "approve";
+    } else if (task.status === "assigned") {
+      action = task.requires_quote ? "quote" : "start";
+    } else if (task.status === "quoted") {
+      action = "";
+    } else if (task.status === "funded") {
+      action = "start";
+    } else {
+      action = "complete";
+    }
   }
-  $("#advance").dataset.action = action;
-  $("#advance span").textContent = actions[action];
-  $("#advance use").setAttribute("href", action === "claim" ? "#claim" : "#check");
+  $("#advance").hidden = !action;
+  if (action) {
+    $("#advance").dataset.action = action;
+    $("#advance span").textContent = actions[action];
+    $("#advance use").setAttribute("href", action === "claim" ? "#claim" : "#check");
+  }
 }
 
 function respond(action) {
   $("#response").reset();
   $("#response").dataset.action = action;
   $("#response .error").textContent = "";
-  $("#decision").textContent = actions[action] + (action === "complete" ? "" : " request?");
+  $("#decision").textContent = actions[action] + (action === "complete" || action === "quote" ? "" : " request?");
   $("#subject").textContent = $("#title").textContent;
   $("#answer").hidden = action !== "complete";
-  $("#input").hidden = $("#reply").disabled = action === "approve";
+  $("#quote-fields").hidden = action !== "quote";
+  $("#quote-amount").disabled = $("#quote-currency").disabled = $("#quote-ttl").disabled = $("#quote-notes").disabled = action !== "quote";
+  $("#input").hidden = $("#reply").disabled = action === "approve" || action === "quote";
   $("#input label").textContent = action === "reject" ? "Reason for rejection" : "Result";
   $("#submit").textContent = actions[action];
   $("#submit").classList.toggle("danger", action === "reject");
   $("dialog").showModal();
-  if (action !== "approve") $("#reply").focus();
+  if (action === "quote") $("#quote-amount").focus();
+  else if (action !== "approve") $("#reply").focus();
 }
 
 function payloadFor(action) {
   if (action === "approve") return {};
+  if (action === "quote") {
+    const amount = Number($("#quote-amount").value);
+    if (!Number.isFinite(amount) || amount <= 0) throw new Error("Enter a positive quote amount.");
+    const currency = $("#quote-currency").value.trim().toUpperCase();
+    if (!/^[A-Z]{3}$/.test(currency)) throw new Error("Currency must be a 3-letter code (e.g. LKR, USD).");
+    const quote = { amount, currency };
+    const notes = $("#quote-notes").value.trim();
+    if (notes) quote.notes = notes;
+    const hours = Number($("#quote-ttl").value);
+    if (hours > 0) quote.valid_until = new Date(Date.now() + hours * 3600 * 1000).toISOString();
+    return { quote };
+  }
   const value = $("#reply").value.trim();
   if (!value) throw new Error("Please enter a response.");
   if (action === "reject") return { reason: value };
@@ -436,6 +500,7 @@ $("#advance").onclick = () => {
   if (action === "claim" || action === "start") act(action);
   else respond(action);
 };
+$("#unclaim").onclick = () => act("unclaim");
 $("#reject").onclick = () => respond("reject");
 $("#dismiss").onclick = () => $("dialog").close();
 $("#response").onsubmit = e => {

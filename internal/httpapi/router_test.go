@@ -144,3 +144,53 @@ func TestAdminDeleteTasks(t *testing.T) {
 		t.Fatalf("expected empty queue after delete all: %s", raw)
 	}
 }
+
+func TestPaidTaskHTTPAndMCP(t *testing.T) {
+	router := New(tasks.New(tasks.NewMemoryStore()), Config{
+		BaseURL: "https://hel.example",
+		Tokens: map[string]tasks.Actor{
+			"client": {ID: "client", Role: "agent"},
+			"human":  {ID: "reviewer", Role: "human"},
+		},
+	})
+	call := func(method, path, token, body string, want int) string {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("%s %s got %d, want %d: %s", method, path, rec.Code, want, rec.Body)
+		}
+		return rec.Body.String()
+	}
+	tool := func(name, args string) tasks.Task {
+		t.Helper()
+		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, name, args)
+		raw := call("POST", "/mcp", "client", body, 200)
+		var response struct {
+			Result struct{ StructuredContent tasks.Task }
+		}
+		if err := json.Unmarshal([]byte(raw), &response); err != nil || response.Result.StructuredContent.ID == "" {
+			t.Fatalf("invalid MCP response: %s", raw)
+		}
+		return response.Result.StructuredContent
+	}
+
+	created := tool("create_task", `{"title":"Check showroom price","requires_quote":true,"requester":{"name":"Nilanthi Perera","phone":"+94770000000","can_contact_directly":true}}`)
+	path := "/v1/tasks/" + created.ID
+	call("POST", path+"/claim", "human", "{}", 200)
+	call("POST", path+"/quote", "human", `{"quote":{"amount":2500,"currency":"LKR","notes":"Visit fee"}}`, 200)
+	funded := tool("fund_task", fmt.Sprintf(`{"id":%q,"payment_ref":"pay_abc"}`, created.ID))
+	if funded.Status != "funded" || funded.Payment == nil || funded.Payment.Status != "authorized" {
+		t.Fatalf("unexpected funded task: %+v", funded)
+	}
+	call("POST", path+"/start", "human", "{}", 200)
+	call("POST", path+"/cancel", "client", "{}", 409)
+	done := call("POST", path+"/complete", "human", `{"result":{"model":"Yamaha FZ","price_lkr":985000}}`, 200)
+	if !strings.Contains(done, `"status":"captured"`) {
+		t.Fatalf("expected captured payment: %s", done)
+	}
+}

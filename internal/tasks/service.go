@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -41,17 +42,44 @@ func ActorFrom(ctx context.Context) Actor {
 	return actor
 }
 
+type Requester struct {
+	Name               string `json:"name,omitempty"`
+	Email              string `json:"email,omitempty"`
+	Phone              string `json:"phone,omitempty"`
+	Channel            string `json:"channel,omitempty"`
+	CanContactDirectly bool   `json:"can_contact_directly,omitempty"`
+}
+
+type Quote struct {
+	Amount     float64    `json:"amount"`
+	Currency   string     `json:"currency"`
+	Notes      string     `json:"notes,omitempty"`
+	ValidUntil *time.Time `json:"valid_until,omitempty"`
+}
+
+type Payment struct {
+	Reference string    `json:"reference"`
+	Amount    float64   `json:"amount"`
+	Currency  string    `json:"currency"`
+	Status    string    `json:"status"`
+	FundedAt  time.Time `json:"funded_at"`
+}
+
 type CreateInput struct {
-	Title       string     `json:"title"`
-	Description string     `json:"description,omitempty"`
-	Kind        string     `json:"kind,omitempty"`
-	ContextID   string     `json:"context_id,omitempty"`
-	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	Title         string     `json:"title"`
+	Description   string     `json:"description,omitempty"`
+	Kind          string     `json:"kind,omitempty"`
+	ContextID     string     `json:"context_id,omitempty"`
+	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
+	RequiresQuote bool       `json:"requires_quote,omitempty"`
+	Requester     *Requester `json:"requester,omitempty"`
 }
 
 type ActionInput struct {
-	Result map[string]any `json:"result,omitempty"`
-	Reason string         `json:"reason,omitempty"`
+	Result     map[string]any `json:"result,omitempty"`
+	Reason     string         `json:"reason,omitempty"`
+	Quote      *Quote         `json:"quote,omitempty"`
+	PaymentRef string         `json:"payment_ref,omitempty"`
 }
 
 type Event struct {
@@ -61,21 +89,25 @@ type Event struct {
 }
 
 type Task struct {
-	ID          string         `json:"id"`
-	Title       string         `json:"title"`
-	Description string         `json:"description"`
-	Kind        string         `json:"kind"`
-	ContextID   string         `json:"context_id"`
-	Status      string         `json:"status"`
-	CreatedBy   string         `json:"created_by"`
-	Assignee    string         `json:"assignee,omitempty"`
-	Result      map[string]any `json:"result,omitempty"`
-	Reason      string         `json:"reason,omitempty"`
-	ExpiresAt   *time.Time     `json:"expires_at,omitempty"`
-	CreatedAt   time.Time      `json:"created_at"`
-	UpdatedAt   time.Time      `json:"updated_at"`
-	Version     int            `json:"version"`
-	Events      []Event        `json:"events"`
+	ID            string         `json:"id"`
+	Title         string         `json:"title"`
+	Description   string         `json:"description"`
+	Kind          string         `json:"kind"`
+	ContextID     string         `json:"context_id"`
+	Status        string         `json:"status"`
+	CreatedBy     string         `json:"created_by"`
+	Assignee      string         `json:"assignee,omitempty"`
+	RequiresQuote bool           `json:"requires_quote,omitempty"`
+	Requester     *Requester     `json:"requester,omitempty"`
+	Quote         *Quote         `json:"quote,omitempty"`
+	Payment       *Payment       `json:"payment,omitempty"`
+	Result        map[string]any `json:"result,omitempty"`
+	Reason        string         `json:"reason,omitempty"`
+	ExpiresAt     *time.Time     `json:"expires_at,omitempty"`
+	CreatedAt     time.Time      `json:"created_at"`
+	UpdatedAt     time.Time      `json:"updated_at"`
+	Version       int            `json:"version"`
+	Events        []Event        `json:"events"`
 }
 
 // UnmarshalJSON preserves result numbers across JSONB and demo store reads.
@@ -92,6 +124,20 @@ func (t Task) Terminal() bool {
 		return true
 	}
 	return false
+}
+
+// EffectiveDeadline returns the earliest active deadline (task expiry or quote validity).
+func (t Task) EffectiveDeadline() *time.Time {
+	if t.Terminal() {
+		return nil
+	}
+	due := t.ExpiresAt
+	if t.Status == "quoted" && t.Quote != nil && t.Quote.ValidUntil != nil {
+		if due == nil || t.Quote.ValidUntil.Before(*due) {
+			due = t.Quote.ValidUntil
+		}
+	}
+	return due
 }
 
 type Delivery struct {
@@ -145,6 +191,16 @@ func (s *Service) Create(ctx context.Context, actor Actor, in CreateInput, key s
 	if in.Kind != "task" && in.Kind != "approval" {
 		return Task{}, fmt.Errorf("%w: kind must be task or approval", ErrInvalid)
 	}
+	if in.RequiresQuote && in.Kind != "task" {
+		return Task{}, fmt.Errorf("%w: quotes are only supported on task items", ErrInvalid)
+	}
+	if in.Requester != nil {
+		req, err := validateRequester(*in.Requester)
+		if err != nil {
+			return Task{}, err
+		}
+		in.Requester = &req
+	}
 	if in.Title == "" || utf8.RuneCountInString(in.Title) > 200 {
 		return Task{}, fmt.Errorf("%w: title must contain 1–200 characters", ErrInvalid)
 	}
@@ -179,6 +235,7 @@ func (s *Service) Create(ctx context.Context, actor Actor, in CreateInput, key s
 	t := Task{
 		ID: id, Title: in.Title, Description: in.Description, Kind: in.Kind,
 		ContextID: in.ContextID, ExpiresAt: in.ExpiresAt,
+		RequiresQuote: in.RequiresQuote, Requester: in.Requester,
 		CreatedAt: now, CreatedBy: actor.ID,
 	}
 	t.record("pending", "create", actor.ID, now)
@@ -245,7 +302,8 @@ func (s *Service) Act(ctx context.Context, actor Actor, id, action string, in Ac
 	if err != nil {
 		return Task{}, err
 	}
-	if action == "cancel" && actor.Role != "agent" || action != "cancel" && actor.Role != "human" {
+	agentAction := action == "cancel" || action == "fund"
+	if agentAction && actor.Role != "agent" || !agentAction && actor.Role != "human" {
 		return Task{}, ErrForbidden
 	}
 	if t.Terminal() {
@@ -254,13 +312,22 @@ func (s *Service) Act(ctx context.Context, actor Actor, id, action string, in Ac
 	if actor.Role == "human" && t.Assignee != "" && actor.ID != t.Assignee {
 		return Task{}, ErrForbidden
 	}
-	status, err := t.transition(actor, action, in)
+	now := s.now()
+	if due := t.EffectiveDeadline(); due != nil && !now.Before(*due) {
+		return Task{}, ErrConflict
+	}
+	if action == "fund" && t.Status == "funded" && t.Payment != nil {
+		if in.Result != nil || in.Reason != "" || in.Quote != nil {
+			return Task{}, ErrInvalid
+		}
+		if strings.TrimSpace(in.PaymentRef) == t.Payment.Reference {
+			return t, nil
+		}
+		return Task{}, ErrConflict
+	}
+	status, err := t.transition(actor, action, in, now)
 	if err != nil {
 		return Task{}, err
-	}
-	now := s.now()
-	if t.ExpiresAt != nil && !now.Before(*t.ExpiresAt) {
-		return Task{}, ErrConflict
 	}
 	previous := t.Version
 	t.record(status, action, actor.ID, now)
@@ -270,12 +337,21 @@ func (s *Service) Act(ctx context.Context, actor Actor, id, action string, in Ac
 	return t, nil
 }
 
-func (t *Task) transition(actor Actor, action string, in ActionInput) (string, error) {
-	if action != "complete" && in.Result != nil || action != "reject" && in.Reason != "" {
+func (t *Task) transition(actor Actor, action string, in ActionInput, now time.Time) (string, error) {
+	if action != "complete" && in.Result != nil ||
+		action != "reject" && in.Reason != "" ||
+		action != "quote" && in.Quote != nil ||
+		action != "fund" && in.PaymentRef != "" {
 		return "", ErrInvalid
 	}
 	switch action {
 	case "cancel":
+		if t.RequiresQuote && t.Status == "in_progress" {
+			return "", fmt.Errorf("%w: paid task cannot be cancelled after work has started", ErrConflict)
+		}
+		if t.Payment != nil && t.Payment.Status == "authorized" {
+			t.Payment.Status = "released"
+		}
 		return "cancelled", nil
 	case "claim":
 		if t.Status != "pending" {
@@ -283,7 +359,49 @@ func (t *Task) transition(actor Actor, action string, in ActionInput) (string, e
 		}
 		t.Assignee = actor.ID
 		return "assigned", nil
+	case "unclaim":
+		if t.Status != "assigned" && t.Status != "quoted" {
+			return "", ErrConflict
+		}
+		t.Assignee = ""
+		t.Quote = nil
+		return "pending", nil
+	case "quote":
+		if !t.RequiresQuote || t.Status != "assigned" {
+			return "", ErrConflict
+		}
+		if in.Quote == nil {
+			return "", fmt.Errorf("%w: quote is required", ErrInvalid)
+		}
+		q, err := validateQuote(*in.Quote, now)
+		if err != nil {
+			return "", err
+		}
+		t.Quote = &q
+		return "quoted", nil
+	case "fund":
+		if !t.RequiresQuote || t.Status != "quoted" || t.Quote == nil {
+			return "", ErrConflict
+		}
+		ref := strings.TrimSpace(in.PaymentRef)
+		if ref == "" || len(ref) > 256 || strings.ContainsRune(ref, 0) {
+			return "", fmt.Errorf("%w: payment_ref must contain 1–256 characters", ErrInvalid)
+		}
+		t.Payment = &Payment{
+			Reference: ref,
+			Amount:    t.Quote.Amount,
+			Currency:  t.Quote.Currency,
+			Status:    "authorized",
+			FundedAt:  now,
+		}
+		return "funded", nil
 	case "start":
+		if t.RequiresQuote {
+			if t.Status != "funded" {
+				return "", fmt.Errorf("%w: paid task must be funded before starting work", ErrConflict)
+			}
+			return "in_progress", nil
+		}
 		if t.Status != "assigned" {
 			return "", ErrConflict
 		}
@@ -304,6 +422,9 @@ func (t *Task) transition(actor Actor, action string, in ActionInput) (string, e
 			return "", fmt.Errorf("%w: result contains a null character", ErrInvalid)
 		}
 		t.Result = in.Result
+		if t.Payment != nil && t.Payment.Status == "authorized" {
+			t.Payment.Status = "captured"
+		}
 		return "completed", nil
 	case "reject":
 		if t.Assignee == "" {
@@ -313,10 +434,53 @@ func (t *Task) transition(actor Actor, action string, in ActionInput) (string, e
 		if t.Reason == "" || utf8.RuneCountInString(t.Reason) > 2000 || strings.ContainsRune(t.Reason, 0) {
 			return "", fmt.Errorf("%w: rejection reason must contain 1–2000 characters", ErrInvalid)
 		}
+		if t.Payment != nil && t.Payment.Status == "authorized" {
+			t.Payment.Status = "released"
+		}
 		return "rejected", nil
 	default:
 		return "", fmt.Errorf("%w: unknown action", ErrInvalid)
 	}
+}
+
+func validateRequester(in Requester) (Requester, error) {
+	in.Name = strings.TrimSpace(in.Name)
+	in.Email = strings.TrimSpace(in.Email)
+	in.Phone = strings.TrimSpace(in.Phone)
+	in.Channel = strings.TrimSpace(in.Channel)
+	if strings.ContainsAny(in.Name+in.Email+in.Phone+in.Channel, "\x00") {
+		return Requester{}, ErrInvalid
+	}
+	if utf8.RuneCountInString(in.Name) > 200 || len(in.Email) > 256 || len(in.Phone) > 64 || len(in.Channel) > 64 {
+		return Requester{}, fmt.Errorf("%w: requester field too long", ErrInvalid)
+	}
+	if in.Name == "" && in.Email == "" && in.Phone == "" && in.Channel == "" {
+		return Requester{}, fmt.Errorf("%w: requester must include at least one contact field", ErrInvalid)
+	}
+	return in, nil
+}
+
+func validateQuote(in Quote, now time.Time) (Quote, error) {
+	if math.IsNaN(in.Amount) || math.IsInf(in.Amount, 0) || in.Amount <= 0 {
+		return Quote{}, fmt.Errorf("%w: quote amount must be positive", ErrInvalid)
+	}
+	in.Currency = strings.ToUpper(strings.TrimSpace(in.Currency))
+	if len(in.Currency) != 3 {
+		return Quote{}, fmt.Errorf("%w: quote currency must be a 3-letter ISO code", ErrInvalid)
+	}
+	for i := range 3 {
+		if in.Currency[i] < 'A' || in.Currency[i] > 'Z' {
+			return Quote{}, fmt.Errorf("%w: quote currency must be a 3-letter ISO code", ErrInvalid)
+		}
+	}
+	in.Notes = strings.TrimSpace(in.Notes)
+	if utf8.RuneCountInString(in.Notes) > 2000 || strings.ContainsRune(in.Notes, 0) {
+		return Quote{}, fmt.Errorf("%w: quote notes must be 2000 characters or fewer", ErrInvalid)
+	}
+	if in.ValidUntil != nil && !in.ValidUntil.After(now) {
+		return Quote{}, fmt.Errorf("%w: quote valid_until must be in the future", ErrInvalid)
+	}
+	return in, nil
 }
 
 // PostgreSQL jsonb cannot store U+0000 in keys or string values.
@@ -373,8 +537,11 @@ func (s *Service) ExpireDue(ctx context.Context) error {
 }
 
 func (s *Service) expire(ctx context.Context, t Task, now time.Time) (Task, error) {
-	for !t.Terminal() && t.ExpiresAt != nil && !now.Before(*t.ExpiresAt) {
+	for due := t.EffectiveDeadline(); due != nil && !now.Before(*due); due = t.EffectiveDeadline() {
 		previous := t.Version
+		if t.Payment != nil && t.Payment.Status == "authorized" {
+			t.Payment.Status = "released"
+		}
 		t.record("expired", "expire", "system", now)
 		err := s.store.Update(ctx, t, previous)
 		if !errors.Is(err, ErrConflict) {

@@ -118,11 +118,14 @@
               <div><dt><svg aria-hidden="true"><use href="#calendar"/></svg>Created</dt><dd id="created"></dd></div>
               <div><dt><svg aria-hidden="true"><use href="#clock"/></svg>Expires</dt><dd id="expires"></dd></div>
             </dl>
+            <section id="requester" class="card" hidden><h3>Requester</h3><p id="requester-info"></p></section>
+            <section id="billing" class="card" hidden><h3>Quote &amp; payment</h3><p id="billing-info"></p></section>
             <section id="outcome" hidden><h3></h3><pre></pre></section>
             <h3>Activity</h3>
             <ol id="events"></ol>
           </div>
           <footer>
+            <button type="button" id="unclaim" class="secondary" hidden>Unclaim</button>
             <button type="button" id="reject" class="secondary danger">Reject</button>
             <button type="button" id="advance" class="primary"><svg aria-hidden="true"><use/></svg><span></span></button>
           </footer>
@@ -156,6 +159,27 @@
       <div id="answer">
         <label for="format">Result format</label>
         <select id="format"><option value="text">Text</option><option value="json">JSON object</option></select>
+      </div>
+      <div id="quote-fields" hidden>
+        <div class="quote-row">
+          <div>
+            <label for="quote-amount">Amount</label>
+            <input type="number" id="quote-amount" step="any" min="0.01" placeholder="2500">
+          </div>
+          <div>
+            <label for="quote-currency">Currency</label>
+            <input type="text" id="quote-currency" maxlength="3" value="LKR" placeholder="LKR">
+          </div>
+        </div>
+        <label for="quote-ttl">Quote valid for</label>
+        <select id="quote-ttl">
+          <option value="1">1 hour</option>
+          <option value="4" selected>4 hours</option>
+          <option value="24">24 hours</option>
+          <option value="">No separate expiry</option>
+        </select>
+        <label for="quote-notes">Breakdown / notes (optional)</label>
+        <textarea id="quote-notes" rows="3" placeholder="e.g. Showroom visit + transport"></textarea>
       </div>
       <div id="input">
         <label for="reply"></label>

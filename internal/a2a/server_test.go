@@ -98,6 +98,52 @@ func TestUnsupportedInputAndTaskIsolation(t *testing.T) {
 	}
 }
 
+func TestA2AQuotedTaskFundResume(t *testing.T) {
+	service := tasks.New(tasks.NewMemoryStore())
+	_, rpc := New(service, "https://hel.example")
+	agent := tasks.Actor{ID: "ledger", Role: "agent"}
+	human := tasks.Actor{ID: "alex", Role: "human"}
+	ctx := tasks.WithActor(t.Context(), agent)
+
+	var sent struct{ Task *a2a.Task }
+	createReq := a2a.SendMessageRequest{
+		Message: a2a.NewMessage(a2a.MessageRoleUser, a2a.NewDataPart(map[string]any{
+			"title":          "Check showroom price",
+			"requires_quote": true,
+		})),
+		Config: &a2a.SendMessageConfig{ReturnImmediately: true},
+	}
+	call(t, ctx, rpc, "SendMessage", createReq, &sent)
+	id := sent.Task.ID
+
+	if _, err := service.Act(ctx, human, string(id), "claim", tasks.ActionInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Act(ctx, human, string(id), "quote", tasks.ActionInput{
+		Quote: &tasks.Quote{Amount: 2500, Currency: "LKR"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var quoted a2a.Task
+	call(t, ctx, rpc, "GetTask", a2a.GetTaskRequest{ID: id}, &quoted)
+	if quoted.Status.State != a2a.TaskStateInputRequired {
+		t.Fatalf("expected INPUT_REQUIRED for quoted task, got %v", quoted.Status.State)
+	}
+
+	resumeMsg := a2a.NewMessageForTask(a2a.MessageRoleUser, &quoted, a2a.NewDataPart(map[string]any{
+		"payment_ref": "pay_a2a_1",
+	}))
+	var funded struct{ Task *a2a.Task }
+	call(t, ctx, rpc, "SendMessage", a2a.SendMessageRequest{
+		Message: resumeMsg,
+		Config:  &a2a.SendMessageConfig{ReturnImmediately: true},
+	}, &funded)
+	if funded.Task.Status.State != a2a.TaskStateWorking || funded.Task.Metadata["status"] != "funded" {
+		t.Fatalf("expected funded WORKING task, got %+v", funded.Task)
+	}
+}
+
 func call(t *testing.T, ctx context.Context, rpc http.Handler, method string, params, result any) {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})

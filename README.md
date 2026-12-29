@@ -73,6 +73,17 @@ Use the value of `HUMAN_TOKEN` to sign in. Each role maps unique account IDs to 
 
 For a reverse proxy, set `HEL_BASE_URL` to the externally reachable HTTPS origin for discovery. HEL listens on `127.0.0.1:8080` by default. The [Docker image](Dockerfile) listens on all container interfaces and requires `HEL_BASE_URL`. Terminate TLS at the proxy. For a local container, publish the port on loopback and provide a database URL reachable from inside the container.
 
+### Local Docker Compose
+
+Use the `HEL_TOKENS` export above, then run the following once to create a local database password and start HEL.
+
+```sh
+export HEL_DB_PASSWORD="$(openssl rand -hex 32)"
+docker compose up --build
+```
+
+Keep the same password and tokens for future starts. Compose stores PostgreSQL data in a named volume and publishes only HEL on [loopback](http://127.0.0.1:8080).
+
 ### Optional webhook
 
 Set `HEL_WEBHOOK_URL` to one trusted HTTPS endpoint for the entire workspace and `HEL_WEBHOOK_SECRET` to a secret of at least 32 bytes. HEL queues a POST of each terminal task in the same transaction as the state change. The receiver should check the timestamp, verify the signature over the raw bytes, deduplicate by task ID and return a 2xx response. Failed deliveries retry with exponential backoff capped at 1,024 seconds.

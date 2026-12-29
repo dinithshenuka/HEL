@@ -93,24 +93,11 @@ go test -race ./...
 
 Set `HEL_TEST_DATABASE_URL` to a PostgreSQL URL to include the integration test. It creates and drops an isolated schema.
 
-## Working with coding agents
-
-Keep reasoning and replies brief. If a quick check doesn't resolve a problem, ask the project owner one focused question before spending more tokens. See [AGENTS.md](AGENTS.md).
-
-## Before working on protocol integrations
-
-Read the relevant project skill before making changes. For work spanning both protocols, read both.
-
-- [Model Context Protocol (MCP) server development](.agents/skills/build-mcp-server/SKILL.md) covers tool design, transport, and authentication. Adapt the examples to Go using the [MCP Go SDK](https://github.com/modelcontextprotocol/go-sdk).
-- [Agent2Agent (A2A) CLI](.agents/skills/a2a-cli/SKILL.md) covers agent discovery, task submission, and status checks. Run `a2a version` to verify the CLI is available before testing. For server implementation, consult the [A2A Go SDK](https://github.com/a2aproject/a2a-go).
-
 ## Current project structure
 
 ```text
 HEL/
-├── .agents/skills/
-│   ├── a2a-cli/           CLI instructions and usage notes
-│   └── build-mcp-server/  Server design guide and references
+├── .agents/skills/       Project-local coding skills
 ├── .gitignore
 ├── AGENTS.md             Instructions for coding agents
 ├── api/                  OpenAPI specification
@@ -130,4 +117,4 @@ HEL/
 └── README.md
 ```
 
-Route REST, MCP, and A2A requests through the same task service so every entry point enforces the same permissions and state transitions.
+REST, MCP and A2A share one task service with the same permissions and state transitions.

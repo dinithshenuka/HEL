@@ -1,0 +1,147 @@
+// Package postgres stores tasks, audit histories and pending webhook deliveries.
+package postgres
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/d15labs/hel/internal/tasks"
+	"github.com/d15labs/hel/migrations"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type Store struct {
+	pool     *pgxpool.Pool
+	webhooks bool
+}
+
+func Open(ctx context.Context, dsn string, webhooks bool) (*Store, error) {
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		return nil, err
+	}
+	if err := migrations.Apply(ctx, pool); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	return &Store{pool: pool, webhooks: webhooks}, nil
+}
+
+func (s *Store) Close() { s.pool.Close() }
+
+func (s *Store) Insert(ctx context.Context, t tasks.Task, key, fingerprint string) (tasks.Task, error) {
+	const insert = `INSERT INTO hel_tasks
+		(id, creator, idempotency_key, fingerprint, created_at, due_at, version, payload)
+		VALUES ($1, $2, NULLIF($3, ''), $4, $5, $6, $7, $8)
+		ON CONFLICT DO NOTHING`
+	tag, err := s.pool.Exec(ctx, insert, t.ID, t.CreatedBy, key, fingerprint, t.CreatedAt, t.ExpiresAt, t.Version, t)
+	if err != nil {
+		return tasks.Task{}, err
+	}
+	if tag.RowsAffected() == 1 {
+		return t, nil
+	}
+	// A separate statement sees the winning transaction even after a concurrent insert.
+	const replay = `SELECT payload FROM hel_tasks
+		WHERE creator = $1 AND idempotency_key = $2 AND fingerprint = $3`
+	var existing tasks.Task
+	err = s.pool.QueryRow(ctx, replay, t.CreatedBy, key, fingerprint).Scan(&existing)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return tasks.Task{}, tasks.ErrConflict
+	}
+	return existing, err
+}
+
+func (s *Store) Get(ctx context.Context, id string) (tasks.Task, error) {
+	var task tasks.Task
+	err := s.pool.QueryRow(ctx, "SELECT payload FROM hel_tasks WHERE id = $1", id).Scan(&task)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return tasks.Task{}, tasks.ErrNotFound
+	}
+	return task, err
+}
+
+func (s *Store) List(ctx context.Context, creator string) ([]tasks.Task, error) {
+	rows, err := s.pool.Query(ctx, `SELECT payload FROM hel_tasks
+		WHERE ($1 = '' OR creator = $1) ORDER BY created_at DESC, id DESC`, creator)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[tasks.Task])
+}
+
+func (s *Store) Due(ctx context.Context, now time.Time) ([]tasks.Task, error) {
+	rows, err := s.pool.Query(ctx, "SELECT payload FROM hel_tasks WHERE due_at <= $1 ORDER BY due_at", now)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[tasks.Task])
+}
+
+func (s *Store) Update(ctx context.Context, t tasks.Task, previousVersion int) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		due := t.ExpiresAt
+		if t.Terminal() {
+			due = nil
+		}
+		const update = `UPDATE hel_tasks SET payload = $1, version = $2, due_at = $3
+			WHERE id = $4 AND version = $5`
+		tag, err := tx.Exec(ctx, update, t, t.Version, due, t.ID, previousVersion)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			var exists bool
+			if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM hel_tasks WHERE id = $1)", t.ID).Scan(&exists); err != nil {
+				return err
+			}
+			if !exists {
+				return tasks.ErrNotFound
+			}
+			return tasks.ErrConflict
+		}
+		if s.webhooks && t.Terminal() {
+			_, err = tx.Exec(ctx, "INSERT INTO hel_webhooks (task_id, available_at) VALUES ($1, $2)", t.ID, t.UpdatedAt)
+		}
+		return err
+	})
+}
+
+func (s *Store) NextDelivery(ctx context.Context, now time.Time) (*tasks.Delivery, error) {
+	// Claim and read in one statement. A crashed worker's lease expires automatically.
+	const claim = `WITH candidate AS (
+			SELECT task_id FROM hel_webhooks WHERE available_at <= $1
+			ORDER BY available_at, task_id LIMIT 1 FOR UPDATE SKIP LOCKED
+		)
+		UPDATE hel_webhooks AS w SET attempt = w.attempt + 1, available_at = $2
+		FROM candidate c JOIN hel_tasks t ON t.id = c.task_id
+		WHERE w.task_id = c.task_id RETURNING t.payload, w.attempt`
+	var delivery tasks.Delivery
+	err := s.pool.QueryRow(ctx, claim, now, now.Add(time.Minute)).Scan(&delivery.Task, &delivery.Attempt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &delivery, nil
+}
+
+func (s *Store) FinishDelivery(ctx context.Context, id string, attempt int, retryAt *time.Time) error {
+	query := "DELETE FROM hel_webhooks WHERE task_id = $1 AND attempt = $2"
+	args := []any{id, attempt}
+	if retryAt != nil {
+		query = "UPDATE hel_webhooks SET available_at = $3 WHERE task_id = $1 AND attempt = $2"
+		args = append(args, *retryAt)
+	}
+	tag, err := s.pool.Exec(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return tasks.ErrConflict
+	}
+	return nil
+}

@@ -57,7 +57,7 @@ func New(s *tasks.Service) http.Handler {
 }
 
 func response(t tasks.Task, err error) (*mcp.CallToolResult, tasks.Task, error) {
-	if err != nil && !errors.Is(err, tasks.ErrNotFound) && !errors.Is(err, tasks.ErrForbidden) && !errors.Is(err, tasks.ErrConflict) && !errors.Is(err, tasks.ErrInvalid) {
+	if err != nil && !errors.Is(err, tasks.ErrQuota) && !errors.Is(err, tasks.ErrNotFound) && !errors.Is(err, tasks.ErrForbidden) && !errors.Is(err, tasks.ErrConflict) && !errors.Is(err, tasks.ErrInvalid) {
 		slog.Error("MCP task operation failed", "error", err)
 		err = errors.New("task service unavailable")
 	}

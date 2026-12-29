@@ -236,7 +236,7 @@ func protocolError(err error) error {
 	switch {
 	case errors.Is(err, tasks.ErrNotFound), errors.Is(err, tasks.ErrForbidden):
 		return a2a.ErrTaskNotFound
-	case errors.Is(err, tasks.ErrInvalid), errors.Is(err, tasks.ErrConflict):
+	case errors.Is(err, tasks.ErrQuota), errors.Is(err, tasks.ErrInvalid), errors.Is(err, tasks.ErrConflict):
 		return a2a.ErrInvalidParams
 	default:
 		return a2a.ErrInternalError

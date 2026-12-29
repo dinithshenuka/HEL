@@ -36,11 +36,33 @@ func (s *Store) Insert(ctx context.Context, t tasks.Task, key, fingerprint strin
 		(id, creator, idempotency_key, fingerprint, created_at, due_at, version, payload)
 		VALUES ($1, $2, NULLIF($3, ''), $4, $5, $6, $7, $8)
 		ON CONFLICT DO NOTHING`
-	tag, err := s.pool.Exec(ctx, insert, t.ID, t.CreatedBy, key, fingerprint, t.CreatedAt, t.ExpiresAt, t.Version, t)
+	var inserted bool
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// Serialize quota checks per creator across replicas.
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 1))", t.CreatedBy); err != nil {
+			return err
+		}
+		var full bool
+		if err := tx.QueryRow(ctx, `SELECT count(*) >= $2 FROM hel_tasks WHERE creator=$1 AND payload->>'status' IN ('pending','assigned','in_progress')`, t.CreatedBy, tasks.MaxOpen).Scan(&full); err != nil {
+			return err
+		}
+		if full {
+			return tasks.ErrQuota
+		}
+		tag, err := tx.Exec(ctx, insert, t.ID, t.CreatedBy, key, fingerprint, t.CreatedAt, t.ExpiresAt, t.Version, t)
+		inserted = tag.RowsAffected() == 1
+		return err
+	})
+	if errors.Is(err, tasks.ErrQuota) && key != "" {
+		existing, replayErr := s.Replay(ctx, t.CreatedBy, key, fingerprint)
+		if !errors.Is(replayErr, tasks.ErrNotFound) {
+			return existing, replayErr
+		}
+	}
 	if err != nil {
 		return tasks.Task{}, err
 	}
-	if tag.RowsAffected() == 1 {
+	if inserted {
 		return t, nil
 	}
 	// A separate statement sees the winning transaction even after a concurrent insert.

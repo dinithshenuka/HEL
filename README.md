@@ -47,7 +47,7 @@ Agents see their own submissions. All human accounts share one queue. Each succe
 
 ## Agent interfaces
 
-Send an agent bearer token on every request except discovery and health checks. Request bodies are limited to 1 MiB. Each authenticated account gets 5 requests per second per server, with a burst of 30.
+Send an agent bearer token on every request except discovery and health checks. Request bodies are limited to 1 MiB. Each authenticated account gets 5 requests per second per server, with a burst of 30. Each agent can have up to 100 open tasks across the database. REST returns 429 for either limit. A matching submission retry still works at the open-task limit.
 
 - **REST** supports submission, listing, retrieval and actions. `GET /v1/tasks?limit=50&offset=0` returns `tasks` and the visible `total`, newest first. The limit defaults to 50 and accepts 1–100. The browser searches and filters within each page. Reuse the same `Idempotency-Key` and body when retrying a submission. Reusing a key for different input returns 409. See the [OpenAPI contract](api/openapi.yaml).
 - **MCP** uses stateless Streamable HTTP at `/mcp`. Call `create_task` with a title and optional `description`, `kind`, `expires_at` and `idempotency_key`. Poll `get_task` or call `cancel_task` with `{"id":"TASK_ID"}`.

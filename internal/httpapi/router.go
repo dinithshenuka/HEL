@@ -144,6 +144,8 @@ func respond(w http.ResponseWriter, status int, data any, err error) {
 		writeError(w, 403, err.Error())
 	case errors.Is(err, tasks.ErrNotFound):
 		writeError(w, 404, err.Error())
+	case errors.Is(err, tasks.ErrQuota):
+		writeError(w, 429, err.Error())
 	case errors.Is(err, tasks.ErrConflict):
 		writeError(w, 409, err.Error())
 	default:

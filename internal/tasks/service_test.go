@@ -104,3 +104,28 @@ func TestRejection(t *testing.T) {
 		t.Fatalf("rejection: %+v, %v", got, err)
 	}
 }
+
+func TestOpenQuota(t *testing.T) {
+	s := New(NewMemoryStore())
+	ctx := t.Context()
+	agent := Actor{ID: "agent", Role: "agent"}
+	input := CreateInput{Title: "Item"}
+	for i := range MaxOpen {
+		if _, err := s.Create(ctx, agent, input, strconv.Itoa(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Create(ctx, agent, input, "extra"); !errors.Is(err, ErrQuota) {
+		t.Fatal(err)
+	}
+	task, err := s.Create(ctx, agent, input, "0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Act(ctx, agent, task.ID, "cancel", ActionInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Create(ctx, agent, input, "extra"); err != nil {
+		t.Fatal(err)
+	}
+}

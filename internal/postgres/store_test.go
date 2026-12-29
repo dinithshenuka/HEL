@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -126,4 +127,18 @@ func TestTaskPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkAttempt(deadline.Add(time.Hour), 0)
+	service := tasks.New(s)
+	actor := tasks.Actor{ID: "limited", Role: "agent"}
+	input := tasks.CreateInput{Title: "quota"}
+	for i := range tasks.MaxOpen {
+		if _, err := service.Create(ctx, actor, input, strconv.Itoa(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := service.Create(ctx, actor, input, "new"); !errors.Is(err, tasks.ErrQuota) {
+		t.Fatal(err)
+	}
+	if _, err := service.Create(ctx, actor, input, "1"); err != nil {
+		t.Fatal(err)
+	}
 }

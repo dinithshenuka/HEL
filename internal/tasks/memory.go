@@ -13,6 +13,7 @@ import (
 // can't change stored results or audit events through a shared slice or map.
 type MemoryStore struct {
 	mu   sync.RWMutex
+	open map[string]int
 	rows map[string][]byte
 	keys map[requestKey]submission
 }
@@ -21,7 +22,7 @@ type requestKey struct{ creator, key string }
 type submission struct{ id, fingerprint string }
 
 func NewMemoryStore() *MemoryStore {
-	return &MemoryStore{rows: make(map[string][]byte), keys: make(map[requestKey]submission)}
+	return &MemoryStore{open: make(map[string]int), rows: make(map[string][]byte), keys: make(map[requestKey]submission)}
 }
 
 func (s *MemoryStore) Insert(_ context.Context, t Task, key, fingerprint string) (Task, error) {
@@ -34,10 +35,14 @@ func (s *MemoryStore) Insert(_ context.Context, t Task, key, fingerprint string)
 		}
 		return s.read(prev.id)
 	}
+	if s.open[t.CreatedBy] >= MaxOpen {
+		return Task{}, ErrQuota
+	}
 	data, err := json.Marshal(t)
 	if err != nil {
 		return Task{}, err
 	}
+	s.open[t.CreatedBy]++
 	s.rows[t.ID] = data
 	if key != "" {
 		s.keys[k] = submission{t.ID, fingerprint}
@@ -118,6 +123,9 @@ func (s *MemoryStore) Update(_ context.Context, t Task, previous int) error {
 	data, err := json.Marshal(t)
 	if err != nil {
 		return err
+	}
+	if t.Terminal() && !old.Terminal() {
+		s.open[t.CreatedBy]--
 	}
 	s.rows[t.ID] = data
 	return nil

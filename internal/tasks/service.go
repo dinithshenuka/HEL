@@ -15,7 +15,10 @@ import (
 	"github.com/google/uuid"
 )
 
+const MaxOpen = 100
+
 var (
+	ErrQuota     = errors.New("open task limit reached")
 	ErrInvalid   = errors.New("invalid input")
 	ErrForbidden = errors.New("permission denied")
 	ErrNotFound  = errors.New("task not found")
